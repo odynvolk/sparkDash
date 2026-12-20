@@ -113,6 +113,58 @@ test("pollServerGenerationRates reseeds when the counter source changes", async 
   assert.equal(samples.length, 1);
 });
 
+test("pollServerGenerationRates reseeds when the health fallback backend changes", async () => {
+  const controller = new AbortController();
+  const responses = [
+    { backend: "backend-a", busy: false, completion_tokens_total: 1000 },
+    { backend: "backend-b", busy: false, completion_tokens_total: 900000 },
+    { backend: "backend-b", busy: false, completion_tokens_total: 900010 },
+  ];
+  let index = 0;
+
+  const result = await withFetch(
+    async (url) => {
+      if (new URL(String(url)).pathname !== "/health") return notFoundResponse();
+      const data = responses[index];
+      index += 1;
+      if (index === responses.length) controller.abort();
+      return { ok: true, status: 200, json: async () => data };
+    },
+    () => pollServerGenerationRates("http://health.test", controller.signal, 50)
+  );
+
+  assert.equal(index, responses.length);
+  assert.equal(result.samples, 1);
+  assert.ok(result.max > 0);
+  assert.ok(result.max < 1000, `cross-backend difference produced ${result.max} tok/s`);
+});
+
+test("pollServerGenerationRates treats blank and non-string health backends as baseUrl fallback", async () => {
+  const controller = new AbortController();
+  const responses = [
+    { backend: "", busy: false, completion_tokens_total: 1000 },
+    { backend: "   ", busy: false, completion_tokens_total: 1100 },
+    { backend: 42, busy: false, completion_tokens_total: 1200 },
+    { busy: false, completion_tokens_total: 1210 },
+  ];
+  let index = 0;
+
+  const result = await withFetch(
+    async (url) => {
+      if (new URL(String(url)).pathname !== "/health") return notFoundResponse();
+      const data = responses[index];
+      index += 1;
+      if (index === responses.length) controller.abort();
+      return { ok: true, status: 200, json: async () => data };
+    },
+    () => pollServerGenerationRates("http://health.test", controller.signal, 50)
+  );
+
+  assert.equal(index, responses.length);
+  assert.equal(result.samples, 3);
+  assert.ok(result.max > 0);
+});
+
 test("pollServerGenerationRates reseeds after a counter becomes unavailable", async () => {
   const controller = new AbortController();
   const responses = [

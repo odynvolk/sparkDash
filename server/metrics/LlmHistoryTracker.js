@@ -13,6 +13,34 @@ function delta(current, previous) {
   return { delta: current - previous, next: current };
 }
 
+const counterFields = [
+  ["prefillSeconds", "prefillSecondsTotal"],
+  ["prefillCount", "prefillCountTotal"],
+  ["decodeSeconds", "decodeSecondsTotal"],
+  ["decodeCount", "decodeCountTotal"],
+  ["ttftTime", "ttftSecondsTotal"],
+  ["ttftCount", "ttftCountTotal"],
+  ["latencyTime", "latencySecondsTotal"],
+  ["latencyCount", "latencyCountTotal"],
+  ["tpotTime", "tpotSecondsTotal"],
+  ["tpotCount", "tpotCountTotal"],
+  ["preemptions", "preemptionsTotal"],
+  ["promptTokens", "totalPromptTokens"],
+  ["cachedTokens", "totalCachedTokens"],
+  ["genTokens", "totalOutputTokens"],
+  ["decodeRounds", "decodeRoundsTotal"],
+];
+
+function counterValues(entry) {
+  return counterFields.map(([name, field]) => [name, entry[field]]);
+}
+
+function seedCounters(state, entry) {
+  for (const [name, current] of counterValues(entry)) {
+    state.prev[name] = finite(current) && current >= 0 ? current : null;
+  }
+}
+
 /** Live gauges plus per-sample counter deltas for each configured LLM port. */
 export function createLlmHistoryTracker() {
   /** @type {Map<string, Map<number, { prev: Record<string, number|null>, at: number }>>} */
@@ -38,12 +66,28 @@ export function createLlmHistoryTracker() {
         units.set(unitId, ports);
       }
       const out = {};
+      const seenPorts = new Set();
 
       entries.forEach((entry, index) => {
         const port = Number.isInteger(entry?.port) ? entry.port : configured[index];
         if (!Number.isInteger(port) || !configured.includes(port)) return;
+        seenPorts.add(port);
         if (entry?.available !== true || entry?.measurementValid === false) {
-          ports.delete(port);
+          const seedTessera =
+            entry?.available === true &&
+            entry.backend === "tessera" &&
+            entry.measurementValid === false &&
+            finite(entry.totalOutputTokens) &&
+            entry.totalOutputTokens >= 0 &&
+            finite(entry.totalPromptTokens) &&
+            entry.totalPromptTokens >= 0;
+          if (seedTessera) {
+            const state = { prev: {}, at: atMs };
+            seedCounters(state, entry);
+            ports.set(port, state);
+          } else {
+            ports.delete(port);
+          }
           return;
         }
         let state = ports.get(port);
@@ -79,23 +123,7 @@ export function createLlmHistoryTracker() {
           set("deviceMemory", entry.deviceMemoryBytes / 1024 ** 3);
         }
 
-        const counters = [
-          ["prefillSeconds", entry.prefillSecondsTotal],
-          ["prefillCount", entry.prefillCountTotal],
-          ["decodeSeconds", entry.decodeSecondsTotal],
-          ["decodeCount", entry.decodeCountTotal],
-          ["ttftTime", entry.ttftSecondsTotal],
-          ["ttftCount", entry.ttftCountTotal],
-          ["latencyTime", entry.latencySecondsTotal],
-          ["latencyCount", entry.latencyCountTotal],
-          ["tpotTime", entry.tpotSecondsTotal],
-          ["tpotCount", entry.tpotCountTotal],
-          ["preemptions", entry.preemptionsTotal],
-          ["promptTokens", entry.totalPromptTokens],
-          ["cachedTokens", entry.totalCachedTokens],
-          ["genTokens", entry.totalOutputTokens],
-          ["decodeRounds", entry.decodeRoundsTotal],
-        ];
+        const counters = counterValues(entry);
         for (const [name, current] of counters) {
           if (gap) {
             state.prev[name] = finite(current) && current >= 0 ? current : null;
@@ -106,6 +134,10 @@ export function createLlmHistoryTracker() {
           if (d != null) set(name, d);
         }
       });
+
+      for (const port of configured) {
+        if (!seenPorts.has(port)) ports.delete(port);
+      }
 
       return out;
     },

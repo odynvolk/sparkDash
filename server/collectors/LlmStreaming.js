@@ -246,7 +246,10 @@ async function readServerGenerationTokenSample(baseUrl, opts = {}) {
         return { tokens: v, source: "health:tensorfold" };
       }
       if (Number.isFinite(v) && typeof data?.busy === "boolean") {
-        return { tokens: v, source: "health:busy" };
+        const backend = typeof data?.backend === "string" && data.backend.trim()
+          ? data.backend
+          : baseUrl;
+        return { tokens: v, source: `health:busy:${backend}` };
       }
     }
   } catch {

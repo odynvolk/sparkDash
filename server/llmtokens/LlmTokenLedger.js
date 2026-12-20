@@ -222,10 +222,12 @@ function finiteCount(v) {
  * entries[i] <-> llmPorts[i]. Rows without an output counter (older probe without
  * totalPromptTokens support is fine — only the output counter is mandatory) are skipped.
  * With `includeInvalid`, unavailable entries and entries without a valid output counter
- * are returned as null-counter invalidation markers.
+ * are returned as null-counter invalidation markers. Missing configured ports are also
+ * invalidated, including when the LLM entry list is absent or its length does not match.
+ * Tessera entries with invalid rates but valid cumulative counters are reseed markers.
  * @param {Array<unknown>} snapshots
  * @param {{ includeInvalid?: boolean }} [opts]
- * @returns {Array<{ sparkId: string, port: number, modelId: string|null, output: number|null, prompt: number|null, cached: number|null, cachedSource: string|null, invalid?: boolean }>}
+ * @returns {Array<{ sparkId: string, port: number, modelId: string|null, output: number|null, prompt: number|null, cached: number|null, cachedSource: string|null, invalid?: boolean, reseed?: boolean }>}
  */
 export function extractTokenObservations(snapshots, { includeInvalid = false } = {}) {
   const rows = [];
@@ -233,18 +235,33 @@ export function extractTokenObservations(snapshots, { includeInvalid = false } =
     if (!snap || typeof snap !== "object") continue;
     const entries = snap.metrics?.llm;
     const ports = snap.llmPorts;
-    if (!Array.isArray(entries) || !Array.isArray(ports)) continue;
-    if (entries.length !== ports.length) continue;
+    if (!Array.isArray(ports)) continue;
     const sparkId = typeof snap.id === "string" ? snap.id : null;
     if (!sparkId) continue;
-    for (let i = 0; i < entries.length; i++) {
-      const entry = entries[i];
+    const aligned = Array.isArray(entries) && entries.length === ports.length;
+    // Keep the legacy default: mismatched snapshots were skipped entirely.
+    if (!includeInvalid && !aligned) continue;
+    const portEntries = Array.isArray(entries) ? entries : [];
+    for (let i = 0; i < ports.length; i++) {
       const port = ports[i];
       if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
+      const entry = portEntries[i];
       const rawModel = typeof entry?.modelId === "string" ? entry.modelId.trim() : "";
       const modelId = rawModel ? rawModel.slice(0, MODEL_ID_MAX_LEN) : null;
-      if (entry?.available !== true || entry?.measurementValid === false) {
+      if (entry?.available !== true) {
         if (includeInvalid) {
+          rows.push({ sparkId, port, modelId, output: null, prompt: null, cached: null, cachedSource: null, invalid: true });
+        }
+        continue;
+      }
+      if (entry.measurementValid === false) {
+        const output = finiteCount(entry.totalOutputTokens);
+        const prompt = finiteCount(entry.totalPromptTokens);
+        if (includeInvalid && entry.backend === "tessera" && output != null && prompt != null) {
+          const cached = entry.totalCachedTokens == null ? null : finiteCount(entry.totalCachedTokens);
+          const cachedSource = typeof entry.totalCachedTokensSource === "string" ? entry.totalCachedTokensSource : null;
+          rows.push({ sparkId, port, modelId, output, prompt, cached, cachedSource, reseed: true });
+        } else if (includeInvalid) {
           rows.push({ sparkId, port, modelId, output: null, prompt: null, cached: null, cachedSource: null, invalid: true });
         }
         continue;
@@ -399,12 +416,19 @@ export class LlmTokenLedger {
       if (!obs || typeof obs !== "object") continue;
       const key = seriesKey(obs.sparkId, obs.port);
       let series = this._data.series[key];
-      const invalid =
-        obs.invalid === true ||
-        obs.valid === false ||
-        obs.available === false ||
-        obs.measurementValid === false ||
-        obs.output == null;
+      const reseed = obs.reseed === true &&
+        obs.invalid !== true &&
+        obs.valid !== false &&
+        obs.available !== false &&
+        finiteCount(obs.output) != null &&
+        finiteCount(obs.prompt) != null;
+      const invalid = obs.reseed === true
+        ? !reseed
+        : obs.invalid === true ||
+          obs.valid === false ||
+          obs.available === false ||
+          obs.measurementValid === false ||
+          obs.output == null;
       if (invalid) {
         // Do not create a series for an endpoint that has never been seen validly.
         if (!series) continue;
@@ -447,13 +471,15 @@ export class LlmTokenLedger {
         }
       }
 
-      // First observation after start/reload only seeds the baseline.
-      if (series.counters.output == null) {
+      // First observation after start/reload, or an explicit counter reseed,
+      // only replaces the baseline without crediting a delta.
+      if (reseed || series.counters.output == null) {
         series.counters.output = obs.output;
         series.counters.prompt = obs.prompt;
         series.counters.cached = obs.cached;
         series.counters.cachedSource = obs.cachedSource ?? null;
         series.updatedAt = now;
+        if (reseed) flushInvalidation = true;
         changed = true;
         continue;
       }
@@ -530,7 +556,7 @@ export class LlmTokenLedger {
       this._prune();
       this._dirty = true;
       if (flushInvalidation) {
-        // A crash must not resurrect the pre-outage baseline.
+        // A crash must not resurrect a pre-invalidation or pre-reseed baseline.
         this.flush();
         if (this._dirty) this._scheduleFlush();
       } else {

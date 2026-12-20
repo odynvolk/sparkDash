@@ -175,6 +175,74 @@ test("an invalid entry clears its port baseline before recovery reseeds", () => 
   }
 });
 
+test("a Tessera invalid-rate sample with valid counters seeds the next baseline", () => {
+  const tracker = createLlmHistoryTracker();
+  const invalid = tracker.record(
+    snap({}, {
+      backend: "tessera",
+      measurementValid: false,
+      totalPromptTokens: 1100,
+      totalOutputTokens: 110,
+      prefillSecondsTotal: 12,
+    }),
+    1_000,
+    () => true
+  );
+  assert.deepEqual(invalid, {});
+
+  const valid = tracker.record(
+    snap({}, {
+      backend: "tessera",
+      totalPromptTokens: 1500,
+      totalOutputTokens: 150,
+      prefillSecondsTotal: 15,
+    }),
+    3_000,
+    () => true
+  );
+  assert.equal(valid[llmKey(8888, "genTokens")], 40);
+  assert.equal(valid[llmKey(8888, "promptTokens")], 400);
+  assert.equal(valid[llmKey(8888, "prefillSeconds")], 3);
+});
+
+test("empty or missing llm arrays clear configured port baselines", () => {
+  for (const metrics of [{ llm: [] }, {}]) {
+    const tracker = createLlmHistoryTracker();
+    tracker.record(snap({}, { backend: "tessera" }), 1_000, () => true);
+    assert.deepEqual(
+      tracker.record(snap({ metrics }, { backend: "tessera" }), 2_000, () => true),
+      {}
+    );
+
+    const recovered = tracker.record(
+      snap({}, { backend: "tessera", totalOutputTokens: 150 }),
+      3_000,
+      () => true
+    );
+    assert.equal(recovered[llmKey(8888, "genTokens")], undefined);
+  }
+});
+
+test("a shorter llm array clears only missing configured ports", () => {
+  const tracker = createLlmHistoryTracker();
+  const base = { ...snap().metrics.llm[0], backend: "tessera" };
+  const entry = (port, totalOutputTokens) => ({ ...base, port, totalOutputTokens });
+  const snapshot = (entries) =>
+    snap({ llmPorts: [8888, 8889], metrics: { llm: entries } });
+
+  tracker.record(snapshot([entry(8888, 100), entry(8889, 200)]), 1_000, () => true);
+  const shortened = tracker.record(snapshot([entry(8888, 110)]), 2_000, () => true);
+  assert.equal(shortened[llmKey(8888, "genTokens")], 10);
+
+  const recovered = tracker.record(
+    snapshot([entry(8888, 120), entry(8889, 250)]),
+    3_000,
+    () => true
+  );
+  assert.equal(recovered[llmKey(8888, "genTokens")], 10);
+  assert.equal(recovered[llmKey(8889, "genTokens")], undefined);
+});
+
 test("offline recovery reseeds counters before crediting deltas", () => {
   const tracker = createLlmHistoryTracker();
   tracker.record(snap(), 1_000, () => true);

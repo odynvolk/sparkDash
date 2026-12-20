@@ -219,15 +219,19 @@ export function kioskCard(
   let rates: KioskCard["rates"] = null;
   if (role !== "worker" && llm) {
     const ok = llm.measurementValid !== false;
+    let prefill: string;
+    if (!ok) {
+      prefill = "—";
+    } else if (llm.prefillActive && (llm.prefillTps ?? 0) <= 0) {
+      prefill = tr("kiosk.prefilling");
+    } else if (llm.prefillTps === null || llm.prefillTps === undefined) {
+      prefill = "—";
+    } else {
+      prefill = Math.round(llm.prefillTps).toLocaleString();
+    }
     rates = {
       decode: ok ? llm.generationTps.toFixed(1) : "—",
-      prefill: !ok
-        ? "—"
-        : llm.prefillActive && (llm.prefillTps ?? 0) <= 0
-          ? tr("kiosk.prefilling")
-          : llm.prefillTps == null
-            ? "—"
-            : Math.round(llm.prefillTps).toLocaleString(),
+      prefill,
       decodeLive: ok && llm.generationTps > 0,
     };
   }

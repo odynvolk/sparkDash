@@ -60,6 +60,126 @@ test("extractTokenObservations: aligns metrics.llm with llmPorts and skips inval
   });
 });
 
+test("extractTokenObservations: includeInvalid marks absent ports and length mismatches", () => {
+  const valid = { available: true, modelId: "org/a", totalOutputTokens: 10, totalPromptTokens: 100 };
+  const invalid = (sparkId, port) => ({
+    sparkId,
+    port,
+    modelId: null,
+    output: null,
+    prompt: null,
+    cached: null,
+    cachedSource: null,
+    invalid: true,
+  });
+  const snapshots = [
+    { id: "spark-absent", llmPorts: [8888, 8000] },
+    { id: "spark-not-array", llmPorts: [9000], metrics: { llm: null } },
+    { id: "spark-mismatch", llmPorts: [8888, 8000], metrics: { llm: [valid] } },
+  ];
+
+  assert.deepEqual(extractTokenObservations(snapshots, { includeInvalid: true }), [
+    invalid("spark-absent", 8888),
+    invalid("spark-absent", 8000),
+    invalid("spark-not-array", 9000),
+    {
+      sparkId: "spark-mismatch",
+      port: 8888,
+      modelId: "org/a",
+      output: 10,
+      prompt: 100,
+      cached: null,
+      cachedSource: null,
+    },
+    invalid("spark-mismatch", 8000),
+  ]);
+  // The default remains the existing skip behavior for mismatched snapshots.
+  assert.deepEqual(extractTokenObservations(snapshots), []);
+});
+
+test("LlmTokenLedger: Tessera invalid rates reseed counters without crediting a delta", () => {
+  const t0 = Date.UTC(2026, 10, 26, 12, 0, 0);
+  const entry = {
+    available: true,
+    backend: "tessera",
+    measurementValid: false,
+    modelId: "org/tessera",
+    totalOutputTokens: 100,
+    totalPromptTokens: 1000,
+    totalCachedTokens: 400,
+    totalCachedTokensSource: "scheduler",
+  };
+  const snapshots = (value) => [{ id: "spark-a", llmPorts: [8888], metrics: { llm: [value] } }];
+  const [reseed] = extractTokenObservations(snapshots(entry), { includeInvalid: true });
+  assert.deepEqual(reseed, {
+    sparkId: "spark-a",
+    port: 8888,
+    modelId: "org/tessera",
+    output: 100,
+    prompt: 1000,
+    cached: 400,
+    cachedSource: "scheduler",
+    reseed: true,
+  });
+  assert.deepEqual(extractTokenObservations(snapshots(entry)), []);
+
+  const ledger = tmpLedger();
+  ledger.record([reseed], t0);
+  assert.equal(ledger.snapshot().series[0].models.length, 0);
+  ledger.record(extractTokenObservations(snapshots({
+    ...entry,
+    measurementValid: true,
+    totalOutputTokens: 125,
+    totalPromptTokens: 1100,
+    totalCachedTokens: 450,
+  })), t0 + 10_000);
+  let model = ledger.snapshot().series[0].models[0];
+  assert.equal(model.completionTokens, 25);
+  assert.equal(model.promptTokens, 100);
+  assert.equal(model.cachedTokens, 50);
+
+  // A later reseed replaces the baseline but retains the accumulated rows.
+  ledger.record(extractTokenObservations(snapshots({
+    ...entry,
+    totalOutputTokens: 200,
+    totalPromptTokens: 1600,
+    totalCachedTokens: 500,
+  }), { includeInvalid: true }), t0 + 20_000);
+  ledger.record(extractTokenObservations(snapshots({
+    ...entry,
+    measurementValid: true,
+    totalOutputTokens: 225,
+    totalPromptTokens: 1700,
+    totalCachedTokens: 550,
+  })), t0 + 30_000);
+  model = ledger.snapshot().series[0].models[0];
+  assert.equal(model.completionTokens, 50);
+  assert.equal(model.promptTokens, 200);
+  assert.equal(model.cachedTokens, 100);
+  ledger.close();
+});
+
+test("extractTokenObservations: failed Tessera scrapes and other invalid entries stay invalid", () => {
+  const entries = [
+    { available: true, backend: "tessera", measurementValid: false, totalOutputTokens: null, totalPromptTokens: 100 },
+    { available: true, backend: "tessera", measurementValid: false, totalOutputTokens: 10 },
+    { available: false, backend: "tessera", measurementValid: false, totalOutputTokens: 10, totalPromptTokens: 100 },
+    { available: true, backend: "other", measurementValid: false, totalOutputTokens: 10, totalPromptTokens: 100 },
+  ];
+  const rows = extractTokenObservations([{
+    id: "spark-a",
+    llmPorts: [8888, 8001, 8002, 8003],
+    metrics: { llm: entries },
+  }], { includeInvalid: true });
+  assert.equal(rows.length, entries.length);
+  for (const row of rows) {
+    assert.equal(row.invalid, true);
+    assert.equal(row.reseed, undefined);
+    assert.equal(row.output, null);
+    assert.equal(row.prompt, null);
+  }
+});
+
 test("LlmTokenLedger: seeds baseline on first observation, credits deltas after", () => {
   const ledger = tmpLedger();
   const t0 = 1_730_000_000_000;
@@ -727,6 +847,41 @@ test("LlmTokenLedger: invalidation flushes a null output baseline across reopen"
   assert.equal(s.models[0].promptTokens, 600);
   assert.equal(s.models[0].cachedTokens, 150);
   second.close();
+});
+
+test("LlmTokenLedger: reseed persists the new baseline and accumulated history immediately", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llm-tokens-"));
+  const file = path.join(dir, "llm-token-totals.json");
+  const ledger = new LlmTokenLedger(file);
+  const t0 = Date.UTC(2026, 10, 26, 12, 0, 0);
+  const valid = (output, prompt, cached) => ({
+    ...obs("spark-a", 8888, "org/a", output, prompt, cached),
+    cachedSource: "scheduler",
+  });
+
+  ledger.record([valid(100, 1000, 100)], t0);
+  ledger.record([valid(150, 1500, 200)], t0 + 10_000);
+  ledger.record([{ ...valid(200, 1600, 300), reseed: true }], t0 + 20_000);
+
+  const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+  const series = saved.series["spark-a:8888"];
+  assert.equal(series.counters.output, 200);
+  assert.equal(series.counters.prompt, 1600);
+  assert.equal(series.counters.cached, 300);
+  assert.equal(series.models["org/a"].completionTokens, 50);
+  assert.equal(series.models["org/a"].promptTokens, 500);
+  assert.equal(series.models["org/a"].cachedTokens, 100);
+  assert.ok(series.daily);
+  assert.ok(series.hourly);
+  ledger.close();
+
+  const reopened = new LlmTokenLedger(file);
+  reopened.record([valid(225, 1700, 350)], t0 + 30_000);
+  const snapshot = reopened.snapshot().series[0];
+  assert.equal(snapshot.models[0].completionTokens, 75);
+  assert.equal(snapshot.models[0].promptTokens, 600);
+  assert.equal(snapshot.models[0].cachedTokens, 150);
+  reopened.close();
 });
 
 test("extractTokenObservations: includeInvalid marks missing and invalid output counters", () => {

@@ -84,6 +84,13 @@ describe("kioskCard", () => {
     expect(kioskCard(s, null, null).rates).toEqual({ decode: "—", prefill: "—", decodeLive: false });
   });
 
+  it("shows a null prefill rate as unknown when prefill is not active", () => {
+    const s = makeSpark("a");
+    s.metrics.llm[0].prefillTps = null;
+    s.metrics.llm[0].prefillActive = false;
+    expect(kioskCard(s, null, null).rates?.prefill).toBe("—");
+  });
+
   it("gives a worker its live head's model, and says why when the head has none", () => {
     const head = { ...makeSpark("h"), role: "head" } as SparkSnapshot;
     head.metrics.llm[0].modelId = "DeepSeek-V4";
