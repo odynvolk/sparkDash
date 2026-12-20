@@ -63,7 +63,7 @@ export function createLlmTokenRuntime({
   const tick = () => {
     if (stopped) return;
     try {
-      ledger.record(extractTokenObservations(orderedSnapshots()), now());
+      ledger.record(extractTokenObservations(orderedSnapshots(), { includeInvalid: true }), now());
     } catch (error) {
       reportError("llm token ledger sample error", error);
     }

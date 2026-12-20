@@ -1033,7 +1033,7 @@ export function LlmPanel({
                   : t("llm.engineGeneratedHelp")
               }
             >
-              <b>{llm && llm.totalOutputTokens > 0 ? formatTokensCompact(llm.totalOutputTokens) : "—"}</b>
+              <b>{llm?.totalOutputTokens != null && llm.totalOutputTokens > 0 ? formatTokensCompact(llm.totalOutputTokens) : "—"}</b>
               <span>{t("llm.engineGenerated")}</span>
             </div>
           </div>

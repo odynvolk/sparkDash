@@ -24,8 +24,11 @@ export function createLlmHistoryTracker() {
     },
 
     record(snapshot, atMs, isFresh = () => true) {
-      if (!snapshot || snapshot.online !== true || !isFresh("llm")) return {};
-      const unitId = snapshot.id;
+      const unitId = snapshot?.id;
+      if (!snapshot || snapshot.online !== true || !isFresh("llm")) {
+        if (typeof unitId === "string" && unitId !== "") units.delete(unitId);
+        return {};
+      }
       if (typeof unitId !== "string" || unitId === "") return {};
       const entries = Array.isArray(snapshot.metrics?.llm) ? snapshot.metrics.llm : [];
       const configured = Array.isArray(snapshot.llmPorts) ? snapshot.llmPorts : [];
@@ -38,12 +41,9 @@ export function createLlmHistoryTracker() {
 
       entries.forEach((entry, index) => {
         const port = Number.isInteger(entry?.port) ? entry.port : configured[index];
-        if (
-          !Number.isInteger(port) ||
-          !configured.includes(port) ||
-          entry?.available !== true ||
-          entry?.measurementValid === false
-        ) {
+        if (!Number.isInteger(port) || !configured.includes(port)) return;
+        if (entry?.available !== true || entry?.measurementValid === false) {
+          ports.delete(port);
           return;
         }
         let state = ports.get(port);

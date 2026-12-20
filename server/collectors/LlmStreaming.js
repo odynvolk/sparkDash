@@ -118,11 +118,20 @@ export function sleep(ms, signal) {
  * @returns {Promise<number | null>}
  */
 export async function readServerGenerationTokens(baseUrl, opts = {}) {
+  const sample = await readServerGenerationTokenSample(baseUrl, opts);
+  return sample.tokens;
+}
+
+/**
+ * Internal counter sample with its family, used to avoid differencing across sources.
+ * @returns {Promise<{ tokens: number | null, source: string | null }>}
+ */
+async function readServerGenerationTokenSample(baseUrl, opts = {}) {
   const headers = {};
   const apiKey = opts?.apiKey != null ? String(opts.apiKey).trim() : "";
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
-  // Prometheus (vLLM or ds4-server) — prefer whichever series is present
+  // Prometheus — ds4, then native Tessera, then vLLM fallback.
   try {
     const res = await fetch(`${baseUrl}/metrics`, {
       signal: AbortSignal.timeout(5_000),
@@ -130,7 +139,7 @@ export async function readServerGenerationTokens(baseUrl, opts = {}) {
     });
     if (res.ok) {
       const txt = await res.text();
-      const fromSeries = (re) => {
+      const fromSeries = (re, source) => {
         let sum = 0;
         let found = false;
         let m;
@@ -141,51 +150,61 @@ export async function readServerGenerationTokens(baseUrl, opts = {}) {
             found = true;
           }
         }
-        return found ? sum : null;
+        return found ? { tokens: sum, source } : null;
       };
       const ds4 = fromSeries(
-        /^ds4_tokens_decoded_total(?:\{[^}]*\})?\s+([\d.eE+-]+)\s*$/gm
+        /^ds4_tokens_decoded_total(?:\{[^}]*\})?\s+([\d.eE+-]+)\s*$/gm,
+        "ds4_tokens_decoded_total"
       );
       if (ds4 != null) return ds4;
-      const vllm = fromSeries(
-        /^vllm:generation_tokens_total(?:\{[^}]*\})?\s+([\d.eE+-]+)\s*$/gm
-      );
-      if (vllm != null) return vllm;
       const tessera = fromSeries(
-        /^tessera:generation_tokens_total(?:\{[^}]*\})?\s+([\d.eE+-]+)\s*$/gm
+        /^tessera:generation_tokens_total(?:\{[^}]*\})?\s+([\d.eE+-]+)\s*$/gm,
+        "tessera:generation_tokens_total"
       );
       if (tessera != null) return tessera;
+      const vllm = fromSeries(
+        /^vllm:generation_tokens_total(?:\{[^}]*\})?\s+([\d.eE+-]+)\s*$/gm,
+        "vllm:generation_tokens_total"
+      );
+      if (vllm != null) return vllm;
       const sglang =
         fromSeries(
-          /^sglang:generation_tokens_total(?:\{[^}]*\})?\s+([\d.eE+-]+)\s*$/gm
+          /^sglang:generation_tokens_total(?:\{[^}]*\})?\s+([\d.eE+-]+)\s*$/gm,
+          "sglang:generation_tokens_total"
         ) ??
         fromSeries(
-          /^sglang_generation_tokens_total(?:\{[^}]*\})?\s+([\d.eE+-]+)\s*$/gm
+          /^sglang_generation_tokens_total(?:\{[^}]*\})?\s+([\d.eE+-]+)\s*$/gm,
+          "sglang_generation_tokens_total"
         );
       if (sglang != null) return sglang;
       // q27 (signalnine/q27 engine) — live processed counter first, then the
       // completion-based per-api total (same preference as LlmProbe).
       const q27 =
         fromSeries(
-          /^q27_decode_tokens_processed_total(?:\{[^}]*\})?\s+([\d.eE+-]+)\s*$/gm
+          /^q27_decode_tokens_processed_total(?:\{[^}]*\})?\s+([\d.eE+-]+)\s*$/gm,
+          "q27_decode_tokens_processed_total"
         ) ??
         fromSeries(
-          /^q27_decode_tokens_total(?:\{[^}]*\})?\s+([\d.eE+-]+)\s*$/gm
+          /^q27_decode_tokens_total(?:\{[^}]*\})?\s+([\d.eE+-]+)\s*$/gm,
+          "q27_decode_tokens_total"
         );
       if (q27 != null) return q27;
       // NVIDIA Flare (Helios): committed generated tokens, counted from server start.
       const flare = fromSeries(
-        /^flare_generated_tokens_total(?:\{[^}]*\})?\s+([\d.eE+-]+)\s*$/gm
+        /^flare_generated_tokens_total(?:\{[^}]*\})?\s+([\d.eE+-]+)\s*$/gm,
+        "flare_generated_tokens_total"
       );
       if (flare != null) return flare;
       // Splash (incoai/splash) — cumulative decoded tokens.
       const splash = fromSeries(
-        /^splash_decode_output_tokens_total(?:\{[^}]*\})?\s+([\d.eE+-]+)\s*$/gm
+        /^splash_decode_output_tokens_total(?:\{[^}]*\})?\s+([\d.eE+-]+)\s*$/gm,
+        "splash_decode_output_tokens_total"
       );
       if (splash != null) return splash;
       // infernix — committed output tokens, counted from server start.
       const infernix = fromSeries(
-        /^infernix_generation_tokens_total(?:\{[^}]*\})?\s+([\d.eE+-]+)\s*$/gm
+        /^infernix_generation_tokens_total(?:\{[^}]*\})?\s+([\d.eE+-]+)\s*$/gm,
+        "infernix_generation_tokens_total"
       );
       if (infernix != null) return infernix;
     }
@@ -203,7 +222,9 @@ export async function readServerGenerationTokens(baseUrl, opts = {}) {
     if (res.ok) {
       const m = /^ignis_decoded_tokens_total(?:\{[^}]*\})?\s+([\d.eE+-]+)\s*$/m.exec(await res.text());
       const v = m ? parseFloat(m[1]) : NaN;
-      if (Number.isFinite(v)) return v;
+      if (Number.isFinite(v)) {
+        return { tokens: v, source: "ignis_decoded_tokens_total" };
+      }
     }
   } catch {
     /* try next */
@@ -218,9 +239,15 @@ export async function readServerGenerationTokens(baseUrl, opts = {}) {
     if (res.ok) {
       const data = await res.json();
       const v = Number(data?.completion_tokens_total);
-      if (Number.isFinite(v) && data?.backend === "exl3") return v;
-      if (Number.isFinite(v) && data?.backend === "tensorfold") return v;
-      if (Number.isFinite(v) && typeof data?.busy === "boolean") return v;
+      if (Number.isFinite(v) && data?.backend === "exl3") {
+        return { tokens: v, source: "health:exl3" };
+      }
+      if (Number.isFinite(v) && data?.backend === "tensorfold") {
+        return { tokens: v, source: "health:tensorfold" };
+      }
+      if (Number.isFinite(v) && typeof data?.busy === "boolean") {
+        return { tokens: v, source: "health:busy" };
+      }
     }
   } catch {
     /* try next */
@@ -237,7 +264,12 @@ export async function readServerGenerationTokens(baseUrl, opts = {}) {
       const vals = Object.values(data?.engines ?? {})
         .map((e) => Number(e?.tokens_out ?? e?.completion_tokens))
         .filter(Number.isFinite);
-      if (vals.length) return vals.reduce((a, b) => a + b, 0);
+      if (vals.length) {
+        return {
+          tokens: vals.reduce((a, b) => a + b, 0),
+          source: "locals:stats:tokens_out",
+        };
+      }
     }
   } catch {
     /* try next */
@@ -254,7 +286,9 @@ export async function readServerGenerationTokens(baseUrl, opts = {}) {
         const data = await res.json();
         if (data?.total_output_tokens != null) {
           const v = Number(data.total_output_tokens);
-          if (Number.isFinite(v)) return v;
+          if (Number.isFinite(v)) {
+            return { tokens: v, source: "sglang:server_info:total_output_tokens" };
+          }
         }
       }
     } catch {
@@ -262,7 +296,7 @@ export async function readServerGenerationTokens(baseUrl, opts = {}) {
     }
   }
 
-  return null;
+  return { tokens: null, source: null };
 }
 
 /** Pick correlatable response headers for the debug trace. */
@@ -461,7 +495,9 @@ export async function pollServerGenerationRates(
   /** @type {number[]} */
   const rates = [];
   const apiKey = opts?.apiKey != null ? String(opts.apiKey).trim() : "";
-  let lastTokens = await readServerGenerationTokens(baseUrl, { apiKey: apiKey || null });
+  let lastSample = await readServerGenerationTokenSample(baseUrl, {
+    apiKey: apiKey || null,
+  });
   let lastT = performance.now();
   const onSample = typeof opts.onSample === "function" ? opts.onSample : null;
 
@@ -472,17 +508,22 @@ export async function pollServerGenerationRates(
       break;
     }
     const now = performance.now();
-    const tokens = await readServerGenerationTokens(baseUrl, { apiKey: apiKey || null });
-    if (tokens == null || lastTokens == null) {
-      if (tokens != null) {
-        lastTokens = tokens;
-        lastT = now;
-      }
+    const sample = await readServerGenerationTokenSample(baseUrl, {
+      apiKey: apiKey || null,
+    });
+    // Reseed on a source change or counter gap; never diff across families.
+    if (
+      sample.tokens == null ||
+      lastSample.tokens == null ||
+      sample.source !== lastSample.source
+    ) {
+      lastSample = sample;
+      lastT = now;
       continue;
     }
     const dtSec = (now - lastT) / 1000;
-    const dTok = tokens - lastTokens;
-    lastTokens = tokens;
+    const dTok = sample.tokens - lastSample.tokens;
+    lastSample = sample;
     lastT = now;
     // Ignore idle / counter reset samples (same guards as LlmProbe dt window)
     if (dtSec > 0 && dtSec < 10 && dTok > 0) {

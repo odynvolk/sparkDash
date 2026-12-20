@@ -211,6 +211,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", ".
 const DEFAULT_LEDGER_PATH = LLM_TOKEN_JSON_PATH;
 
 function finiteCount(v) {
+  if (v == null) return null;
   const n = Number(v);
   return Number.isFinite(n) && n >= 0 ? n : null;
 }
@@ -218,13 +219,15 @@ function finiteCount(v) {
 /**
  * Pair each spark's metrics.llm entries with its llmPorts and pull the token
  * counters. Mirrors the FleetEnergy tokenObservation alignment contract:
- * entries[i] <-> llmPorts[i]. Rows without an output counter (probe down,
- * older probe without totalPromptTokens support is fine — only the output
- * counter is mandatory) are skipped.
+ * entries[i] <-> llmPorts[i]. Rows without an output counter (older probe without
+ * totalPromptTokens support is fine — only the output counter is mandatory) are skipped.
+ * With `includeInvalid`, unavailable entries and entries without a valid output counter
+ * are returned as null-counter invalidation markers.
  * @param {Array<unknown>} snapshots
- * @returns {Array<{ sparkId: string, port: number, modelId: string|null, output: number, prompt: number|null, cached: number|null, cachedSource: string|null }>}
+ * @param {{ includeInvalid?: boolean }} [opts]
+ * @returns {Array<{ sparkId: string, port: number, modelId: string|null, output: number|null, prompt: number|null, cached: number|null, cachedSource: string|null, invalid?: boolean }>}
  */
-export function extractTokenObservations(snapshots) {
+export function extractTokenObservations(snapshots, { includeInvalid = false } = {}) {
   const rows = [];
   for (const snap of Array.isArray(snapshots) ? snapshots : []) {
     if (!snap || typeof snap !== "object") continue;
@@ -238,14 +241,24 @@ export function extractTokenObservations(snapshots) {
       const entry = entries[i];
       const port = ports[i];
       if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
-      if (entry?.available !== true) continue;
+      const rawModel = typeof entry?.modelId === "string" ? entry.modelId.trim() : "";
+      const modelId = rawModel ? rawModel.slice(0, MODEL_ID_MAX_LEN) : null;
+      if (entry?.available !== true || entry?.measurementValid === false) {
+        if (includeInvalid) {
+          rows.push({ sparkId, port, modelId, output: null, prompt: null, cached: null, cachedSource: null, invalid: true });
+        }
+        continue;
+      }
       const output = finiteCount(entry.totalOutputTokens);
-      if (output == null) continue;
+      if (output == null) {
+        if (includeInvalid) {
+          rows.push({ sparkId, port, modelId, output: null, prompt: null, cached: null, cachedSource: null, invalid: true });
+        }
+        continue;
+      }
       const prompt = entry.totalPromptTokens == null ? null : finiteCount(entry.totalPromptTokens);
       const cached = entry.totalCachedTokens == null ? null : finiteCount(entry.totalCachedTokens);
       const cachedSource = typeof entry.totalCachedTokensSource === "string" ? entry.totalCachedTokensSource : null;
-      const rawModel = typeof entry.modelId === "string" ? entry.modelId.trim() : "";
-      const modelId = rawModel ? rawModel.slice(0, MODEL_ID_MAX_LEN) : null;
       rows.push({ sparkId, port, modelId, output, prompt, cached, cachedSource });
     }
   }
@@ -381,9 +394,31 @@ export class LlmTokenLedger {
    */
   record(observations, now = Date.now()) {
     let changed = false;
+    let flushInvalidation = false;
     for (const obs of Array.isArray(observations) ? observations : []) {
+      if (!obs || typeof obs !== "object") continue;
       const key = seriesKey(obs.sparkId, obs.port);
       let series = this._data.series[key];
+      const invalid =
+        obs.invalid === true ||
+        obs.valid === false ||
+        obs.available === false ||
+        obs.measurementValid === false ||
+        obs.output == null;
+      if (invalid) {
+        // Do not create a series for an endpoint that has never been seen validly.
+        if (!series) continue;
+        this._fallbackStreak.delete(key);
+        if (series.counters.output != null) {
+          // Null output invalidates the whole baseline; the next valid sample seeds it.
+          // Keep cached metadata so existing rows retain their cache flags and totals.
+          series.counters.output = null;
+          series.updatedAt = now;
+          changed = true;
+          flushInvalidation = true;
+        }
+        continue;
+      }
       if (!series) {
         series = {
           updatedAt: 0,
@@ -494,7 +529,13 @@ export class LlmTokenLedger {
     if (changed) {
       this._prune();
       this._dirty = true;
-      this._scheduleFlush();
+      if (flushInvalidation) {
+        // A crash must not resurrect the pre-outage baseline.
+        this.flush();
+        if (this._dirty) this._scheduleFlush();
+      } else {
+        this._scheduleFlush();
+      }
     }
     return changed;
   }

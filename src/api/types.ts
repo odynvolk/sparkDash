@@ -736,8 +736,8 @@ export interface LlmMetrics {
   cachedPrefillTps?: number | null;
   /** Live uncached/computed prefill tok/s when split is available. */
   uncachedPrefillTps?: number | null;
-  /** Cumulative total output (generation) tokens as reported by the LLM server */
-  totalOutputTokens: number;
+  /** Cumulative total output (generation) tokens, or null when the counter is unavailable. */
+  totalOutputTokens: number | null;
   /** Cumulative cached (prefix-cache served) prompt tokens. null when the backend does not expose the split. */
   totalCachedTokens: number | null;
   /** Cumulative total prompt (prefill) tokens as reported by the LLM server. null when the backend does not expose it. */

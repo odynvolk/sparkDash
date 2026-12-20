@@ -173,6 +173,7 @@ test("Tessera missing generation counter is unmeasured; missing optional counter
   probe._applyTesseraMetrics(withoutGeneration, 2);
   assert.equal(probe.measurementValid, false);
   assert.equal(probe.generationTps, 0);
+  assert.equal(probe.totalOutputTokens, null);
   assert.equal(probe._seedNext, true);
 
   const optional = new LlmProbe({ lanIp: "127.0.0.1" }, 8894);
@@ -192,6 +193,168 @@ test("Tessera missing generation counter is unmeasured; missing optional counter
   assert.equal(optional.kvCacheUsage, null);
   assert.equal(optional.kvCacheTokens, null);
   assert.equal(optional.kvCacheTokensAvailable, null);
+  assert.equal(optional.totalOutputTokens, 1200);
+  assert.equal(optional._seedNext, true);
+
+  const unavailable = new LlmProbe({ lanIp: "127.0.0.1" }, 8894);
+  unavailable.backendType = "tessera";
+  assert.equal(unavailable._defaultLlm().totalOutputTokens, null);
+});
+
+test("Tessera KV pairs prefer native values and never derive across partial namespaces", () => {
+  const withoutVllmKv = TESSERA_METRICS
+    .split("\n")
+    .filter((line) => !/^vllm:kv_(?:cache_size|active)_tokens /.test(line))
+    .join("\n");
+  const nativeOnly = new LlmProbe({ lanIp: "127.0.0.1" }, 8894);
+  nativeOnly._applyTesseraMetrics(
+    `${withoutVllmKv}\ntessera:kv_cache_size_tokens 2000\ntessera:kv_active_tokens 500\n`,
+    2
+  );
+  assert.equal(nativeOnly.kvCacheTokens, 2000);
+  assert.equal(nativeOnly.kvCacheUsage, 0.25);
+  assert.equal(nativeOnly.kvCacheTokensAvailable, 1500);
+
+  const conflicting = new LlmProbe({ lanIp: "127.0.0.1" }, 8894);
+  conflicting._applyTesseraMetrics(
+    `${TESSERA_METRICS}tessera:kv_cache_size_tokens 2000\ntessera:kv_active_tokens 500\n`,
+    2
+  );
+  assert.equal(conflicting.kvCacheTokens, 2000);
+  assert.equal(conflicting.kvCacheUsage, 0.25);
+  assert.equal(conflicting.kvCacheTokensAvailable, 1500);
+
+  const partialCases = [
+    {
+      name: "native size with only vLLM active",
+      text: TESSERA_METRICS.replace(
+        "vllm:kv_cache_size_tokens 1000000\n",
+        "tessera:kv_cache_size_tokens 2000\n"
+      ),
+      size: 2000,
+    },
+    {
+      name: "vLLM size with only native active",
+      text: TESSERA_METRICS.replace(
+        "vllm:kv_active_tokens 250000\n",
+        "tessera:kv_active_tokens 100\n"
+      ),
+      size: 1000000,
+    },
+  ];
+  for (const { name, text, size } of partialCases) {
+    const probe = new LlmProbe({ lanIp: "127.0.0.1" }, 8894);
+    probe._applyTesseraMetrics(text, 2);
+    assert.equal(probe.kvCacheTokens, size, name);
+    assert.equal(probe.kvCacheUsage, null, name);
+    assert.equal(probe.kvCacheTokensAvailable, null, name);
+  }
+});
+
+test("Tessera metrics auth denials suppress metadata and recover", async () => {
+  mock.timers.enable({ apis: ["Date"], now: 1_700_000_000_000 });
+  try {
+    for (const status of [401, 403]) {
+      let metricsStatus = 200;
+      const probe = new LlmProbe({ lanIp: "127.0.0.1" }, 8894);
+      probe._fetch = tesseraServerFetch({
+        metrics: () => TESSERA_METRICS,
+        status: () => metricsStatus,
+      });
+      const live = await probe.probe();
+      assert.equal(live.available, true, `initial scrape for ${status}`);
+      assert.equal(live.modelId, TESSERA_MODEL.id);
+      assert.equal(live.engineVersion, "0.8.10");
+      probe.modelPath = "/models/tessera";
+
+      mock.timers.tick(2000);
+      metricsStatus = status;
+      const denied = await probe.probe();
+      assert.equal(denied.available, false, `denied scrape for ${status}`);
+      assert.equal(probe.authOpen, false);
+      assert.equal(denied.posture.auth, "protected");
+      assert.equal(denied.measurementValid, false);
+      assert.equal(denied.modelId, null);
+      assert.equal(denied.modelPath, null);
+      assert.equal(denied.engineVersion, null);
+      assert.equal(denied.contextLength, null);
+      assert.deepEqual(denied.models, []);
+
+      mock.timers.tick(2000);
+      metricsStatus = 200;
+      const reseeded = await probe.probe();
+      assert.equal(reseeded.available, true, `recovery scrape for ${status}`);
+      assert.equal(reseeded.modelId, TESSERA_MODEL.id);
+      assert.equal(reseeded.engineVersion, "0.8.10");
+      assert.equal(reseeded.contextLength, 1024);
+      assert.deepEqual(reseeded.models, [TESSERA_MODEL.id]);
+
+      mock.timers.tick(2000);
+      const recovered = await probe.probe();
+      assert.equal(recovered.available, true);
+      assert.equal(recovered.measurementValid, true);
+    }
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("Tessera failed HTTP and thrown scrapes clear stale live fields", async () => {
+  for (const mode of ["http", "throw"]) {
+    let metricsStatus = 200;
+    let throwMetrics = false;
+    const probe = new LlmProbe({ lanIp: "127.0.0.1" }, 8894);
+    probe.serverIsOpenAI = true;
+    probe.backendType = "tessera";
+    probe.authOpen = true;
+    probe._lastDetectAt = Date.now();
+    const baseFetch = tesseraServerFetch({
+      metrics: () => TESSERA_METRICS,
+      status: () => metricsStatus,
+    });
+    probe._fetch = async (url) => {
+      if (throwMetrics && String(url).endsWith("/metrics")) throw new Error("metrics failed");
+      return baseFetch(url);
+    };
+
+    const live = await probe.probe();
+    assert.equal(live.kvCacheUsage, 0.25, `${mode}: seed live KV`);
+    probe.kvCacheMemoryBytes = 123456;
+    if (mode === "http") metricsStatus = 503;
+    else throwMetrics = true;
+    const failed = await probe.probe();
+    assert.equal(failed.measurementValid, false, mode);
+    for (const field of [
+      "slotsActive",
+      "requestsRunning",
+      "requestsWaiting",
+      "kvCacheUsage",
+      "kvCacheTokens",
+      "kvCacheTokensAvailable",
+      "kvCacheMemoryBytes",
+      "kvCacheUsageBasis",
+      "totalOutputTokens",
+      "totalPromptTokens",
+      "totalCachedTokens",
+      "totalCachedTokensSource",
+      "perStreamTps",
+      "perStreamPrefillTps",
+      "generationTpsSource",
+      "gpuMemoryUtilization",
+      "preemptionsTotal",
+      "mtpDraftedTotal",
+      "mtpAcceptedTotal",
+      "mtpAcceptanceRate",
+      "ttftP95Seconds",
+      "ttftSeconds",
+      "ttftSecondsTotal",
+      "ttftCountTotal",
+      "tpotSecondsTotal",
+      "tpotCountTotal",
+    ]) {
+      assert.equal(failed[field], null, `${mode}: ${field}`);
+    }
+  }
 });
 
 test("Tessera probe keeps the backend on failed scrapes, re-seeds, and reads /version", async () => {

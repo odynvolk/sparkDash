@@ -595,3 +595,190 @@ test("extractTokenObservations: carries the probe's cached-counter source", () =
   ] } }]);
   assert.deepEqual(rows.map((r) => r.cachedSource), ["sglang:request", null]);
 });
+
+test("LlmTokenLedger: an invalid measurement re-baselines without changing accumulated history", () => {
+  const ledger = tmpLedger();
+  const t0 = Date.UTC(2026, 10, 26, 12, 0, 0);
+  const valid = (output, prompt, cached, cachedSource = "scheduler") => ({
+    ...obs("spark-a", 8888, "org/a", output, prompt, cached),
+    cachedSource,
+  });
+  ledger.record([valid(100, 1000, 100)], t0);
+  ledger.record([valid(150, 1500, 200)], t0 + 10_000);
+  const before = ledger.snapshot("all", t0 + 10_000).series[0];
+  const historyBefore = ledger.history(t0 + 10_000);
+
+  // Stale counters and a new cache source must not become a delta.
+  ledger.record([
+    { ...valid(9000, 9000, 9000, "request"), measurementValid: false },
+  ], t0 + 20_000);
+  const invalidated = ledger.snapshot("all", t0 + 20_000).series[0];
+  assert.deepEqual(invalidated.models, before.models);
+  assert.deepEqual(invalidated.totals, before.totals);
+  assert.equal(invalidated.lastModelId, "org/a");
+  assert.deepEqual(ledger.history(t0 + 20_000).day, historyBefore.day);
+  assert.deepEqual(ledger.history(t0 + 20_000).hour, historyBefore.hour);
+
+  // Recovery only seeds; the following valid observation credits its delta.
+  ledger.record([valid(200, 1600, 300, "request")], t0 + 30_000);
+  assert.deepEqual(ledger.snapshot("all", t0 + 30_000).series[0].models, before.models);
+  ledger.record([valid(250, 1700, 350, "request")], t0 + 40_000);
+  const after = ledger.snapshot("all", t0 + 40_000).series[0];
+  assert.equal(after.models[0].completionTokens, 100);
+  assert.equal(after.models[0].promptTokens, 600);
+  assert.equal(after.models[0].cachedTokens, 150);
+  assert.equal(after.models[0].cacheReported, true);
+  assert.equal(after.lastModelId, "org/a");
+  ledger.close();
+});
+
+test("LlmTokenRuntime: unavailable endpoints invalidate existing baselines but never create empty series", () => {
+  const ledger = tmpLedger();
+  const t0 = Date.UTC(2026, 10, 26, 12, 0, 0);
+  let now = t0;
+  let tick;
+  let entry = {
+    available: false,
+    modelId: "org/a",
+    totalOutputTokens: 999,
+    totalPromptTokens: 9000,
+    totalCachedTokens: 900,
+  };
+  const runtime = createLlmTokenRuntime({
+    ledger,
+    orderedSnapshots: () => [{ id: "spark-a", llmPorts: [8888], metrics: { llm: [entry] } }],
+    now: () => now,
+    setIntervalFn: (fn) => {
+      tick = fn;
+      return 1;
+    },
+    clearIntervalFn: () => {},
+  });
+  const valid = (output, prompt, cached, cachedSource = "scheduler") => ({
+    available: true,
+    measurementValid: true,
+    modelId: "org/a",
+    totalOutputTokens: output,
+    totalPromptTokens: prompt,
+    totalCachedTokens: cached,
+    totalCachedTokensSource: cachedSource,
+  });
+
+  runtime.start();
+  assert.equal(ledger.snapshot().series.length, 0);
+  entry = valid(100, 1000, 100);
+  now = t0 + 10_000;
+  tick();
+  entry = valid(150, 1500, 200);
+  now = t0 + 20_000;
+  tick();
+  assert.equal(ledger.snapshot().series[0].models[0].completionTokens, 50);
+
+  entry = { ...valid(9000, 9000, 9000, "request"), available: false };
+  now = t0 + 30_000;
+  tick();
+  entry = valid(200, 1600, 300, "request");
+  now = t0 + 40_000;
+  tick();
+  assert.equal(ledger.snapshot().series[0].models[0].completionTokens, 50);
+  entry = valid(250, 1700, 350, "request");
+  now = t0 + 50_000;
+  tick();
+  const s = ledger.snapshot().series[0];
+  assert.equal(s.models[0].completionTokens, 100);
+  assert.equal(s.models[0].promptTokens, 600);
+  assert.equal(s.models[0].cachedTokens, 150);
+  assert.equal(runtime.stop(), true);
+});
+
+test("LlmTokenLedger: invalidation flushes a null output baseline across reopen", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llm-tokens-"));
+  const file = path.join(dir, "llm-token-totals.json");
+  const first = new LlmTokenLedger(file);
+  const t0 = Date.UTC(2026, 10, 26, 12, 0, 0);
+  const valid = (output, prompt, cached, cachedSource = "scheduler") => ({
+    ...obs("spark-a", 8888, "org/a", output, prompt, cached),
+    cachedSource,
+  });
+  first.record([valid(100, 1000, 100)], t0);
+  first.record([valid(150, 1500, 200)], t0 + 10_000);
+  first.record([
+    { ...valid(9000, 9000, 9000, "request"), available: false },
+  ], t0 + 20_000);
+
+  // Invalidation is durable without waiting for close or the delayed flush.
+  const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(saved.series["spark-a:8888"].counters.output, null);
+  assert.equal(saved.series["spark-a:8888"].lastModelId, "org/a");
+  assert.equal(saved.series["spark-a:8888"].models["org/a"].completionTokens, 50);
+  assert.ok(saved.series["spark-a:8888"].daily);
+  assert.ok(saved.series["spark-a:8888"].hourly);
+  first.close();
+
+  const second = new LlmTokenLedger(file);
+  second.record([valid(200, 1600, 300, "request")], t0 + 30_000);
+  let s = second.snapshot().series[0];
+  assert.equal(s.models[0].completionTokens, 50);
+  assert.equal(s.models[0].promptTokens, 500);
+  assert.equal(s.models[0].cachedTokens, 100);
+  second.record([valid(250, 1700, 350, "request")], t0 + 40_000);
+  s = second.snapshot().series[0];
+  assert.equal(s.models[0].completionTokens, 100);
+  assert.equal(s.models[0].promptTokens, 600);
+  assert.equal(s.models[0].cachedTokens, 150);
+  second.close();
+});
+
+test("extractTokenObservations: includeInvalid marks missing and invalid output counters", () => {
+  const invalidOutputs = [undefined, null, NaN, Infinity, -Infinity, -1];
+  const snapshots = invalidOutputs.map((totalOutputTokens, index) => ({
+    id: `spark-${index}`,
+    llmPorts: [8888],
+    metrics: {
+      llm: [{ available: true, measurementValid: index % 2 === 0 ? true : undefined, modelId: "org/a", totalOutputTokens }],
+    },
+  }));
+
+  const rows = extractTokenObservations(snapshots, { includeInvalid: true });
+  assert.equal(rows.length, invalidOutputs.length);
+  rows.forEach((row, index) => assert.deepEqual(row, {
+    sparkId: `spark-${index}`,
+    port: 8888,
+    modelId: "org/a",
+    output: null,
+    prompt: null,
+    cached: null,
+    cachedSource: null,
+    invalid: true,
+  }));
+  assert.deepEqual(extractTokenObservations(snapshots), []);
+});
+
+test("LlmTokenLedger: an invalid output counter invalidates then re-seeds the baseline", () => {
+  const ledger = tmpLedger();
+  const t0 = Date.UTC(2026, 10, 26, 12, 0, 0);
+  const snapshots = (totalOutputTokens, totalPromptTokens) => [{
+    id: "spark-a",
+    llmPorts: [8888],
+    metrics: {
+      llm: [{ available: true, measurementValid: true, modelId: "org/a", totalOutputTokens, totalPromptTokens }],
+    },
+  }];
+
+  ledger.record(extractTokenObservations(snapshots(100, 1000)), t0);
+  ledger.record(extractTokenObservations(snapshots(150, 1500)), t0 + 10_000);
+  const before = ledger.snapshot("all", t0 + 10_000).series[0];
+  assert.equal(before.models[0].completionTokens, 50);
+
+  const [invalid] = extractTokenObservations(snapshots(null, 9000), { includeInvalid: true });
+  ledger.record([invalid], t0 + 20_000);
+  assert.deepEqual(ledger.snapshot("all", t0 + 20_000).series[0].models, before.models);
+
+  ledger.record(extractTokenObservations(snapshots(200, 1600)), t0 + 30_000);
+  assert.deepEqual(ledger.snapshot("all", t0 + 30_000).series[0].models, before.models);
+  ledger.record(extractTokenObservations(snapshots(250, 1700)), t0 + 40_000);
+  const after = ledger.snapshot("all", t0 + 40_000).series[0];
+  assert.equal(after.models[0].completionTokens, 100);
+  assert.equal(after.models[0].promptTokens, 600);
+  ledger.close();
+});

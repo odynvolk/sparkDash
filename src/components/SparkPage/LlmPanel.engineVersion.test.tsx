@@ -59,6 +59,22 @@ describe("engine version chip", () => {
     expect(container.textContent).not.toContain("0.0tok/s");
   });
 
+  it("shows an unknown dash for Tessera's nullable generated token total", () => {
+    const llm = {
+      ...makeSpark().metrics.llm[0],
+      backend: "tessera" as const,
+      available: true,
+      totalOutputTokens: null,
+    };
+    const { container } = render(<LlmPanel llm={llm} sparkId="fixture" llmPort={8888} />);
+    const generated = [...container.querySelectorAll(".sp-tile")].find((tile) =>
+      tile.textContent?.includes("Generated (engine)")
+    );
+    expect(generated).toBeTruthy();
+    expect(generated?.querySelector("b")?.textContent).toBe("—");
+    expect(generated?.textContent).not.toContain("NaN");
+  });
+
   it("shows the version TensorFold's /health names", () => {
     const llm = {
       ...makeSpark().metrics.llm[0],

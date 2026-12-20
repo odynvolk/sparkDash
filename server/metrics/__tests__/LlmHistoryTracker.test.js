@@ -142,3 +142,81 @@ test("an endpoint whose stats could not be read is a gap, not zeros", () => {
   const values = tracker.record(snap({}, { measurementValid: false }), 1_000, () => true);
   assert.deepEqual(values, {});
 });
+
+test("an invalid entry clears its port baseline before recovery reseeds", () => {
+  for (const invalid of [{ measurementValid: false }, { available: false }]) {
+    const tracker = createLlmHistoryTracker();
+    tracker.record(snap(), 1_000, () => true);
+    assert.deepEqual(
+      tracker.record(
+        snap({}, { totalOutputTokens: 110, ...invalid }),
+        2_000,
+        () => true
+      ),
+      {}
+    );
+
+    const recovered = tracker.record(
+      snap({}, { totalOutputTokens: 120, prefillSecondsTotal: 13 }),
+      3_000,
+      () => true
+    );
+    assert.equal(recovered[llmKey(8888, "genTokens")], undefined);
+    assert.equal(recovered[llmKey(8888, "prefillSeconds")], undefined);
+    assert.equal(recovered[llmKey(8888, "requestsRunning")], 2);
+
+    const next = tracker.record(
+      snap({}, { totalOutputTokens: 150, prefillSecondsTotal: 18 }),
+      4_000,
+      () => true
+    );
+    assert.equal(next[llmKey(8888, "genTokens")], 30);
+    assert.equal(next[llmKey(8888, "prefillSeconds")], 5);
+  }
+});
+
+test("offline recovery reseeds counters before crediting deltas", () => {
+  const tracker = createLlmHistoryTracker();
+  tracker.record(snap(), 1_000, () => true);
+  assert.deepEqual(
+    tracker.record(snap({ online: false }, { totalOutputTokens: 110 }), 2_000, () => true),
+    {}
+  );
+
+  const recovered = tracker.record(
+    snap({}, { totalOutputTokens: 120 }),
+    3_000,
+    () => true
+  );
+  assert.equal(recovered[llmKey(8888, "genTokens")], undefined);
+
+  const next = tracker.record(
+    snap({}, { totalOutputTokens: 150 }),
+    4_000,
+    () => true
+  );
+  assert.equal(next[llmKey(8888, "genTokens")], 30);
+});
+
+test("stale recovery reseeds counters before crediting deltas", () => {
+  const tracker = createLlmHistoryTracker();
+  tracker.record(snap(), 1_000, () => true);
+  assert.deepEqual(
+    tracker.record(snap({}, { totalOutputTokens: 110 }), 2_000, () => false),
+    {}
+  );
+
+  const recovered = tracker.record(
+    snap({}, { totalOutputTokens: 120 }),
+    3_000,
+    () => true
+  );
+  assert.equal(recovered[llmKey(8888, "genTokens")], undefined);
+
+  const next = tracker.record(
+    snap({}, { totalOutputTokens: 150 }),
+    4_000,
+    () => true
+  );
+  assert.equal(next[llmKey(8888, "genTokens")], 30);
+});

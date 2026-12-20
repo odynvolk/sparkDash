@@ -1831,6 +1831,13 @@ export class LlmProbe {
       this.generationProgressTokens = null;
       try {
         const metricsRes = await this._fetch(`${this.baseUrl}/metrics`);
+        const auth = this.backendType === "tessera"
+          ? this._noteAuthStatus(metricsRes.status)
+          : null;
+        if (auth === "auth") {
+          this._markTesseraFetchFailure(`metrics endpoint answered ${metricsRes.status}`);
+          return this._getSnapshot();
+        }
         if (metricsRes.ok) {
           const txt = await metricsRes.text();
           if (
@@ -2612,10 +2619,35 @@ export class LlmProbe {
   // ─── Tessera (kindlingai/tessera) ─────────────────────────
   _markTesseraFetchFailure(reason) {
     this.slotsActive = null;
+    this.requestsRunning = null;
+    this.requestsWaiting = null;
     this._runningSince = null;
     this.inFlightSeconds = null;
     this.prefillActive = false;
     this.decodeActive = false;
+    this.totalOutputTokens = null;
+    this.totalPromptTokens = null;
+    this.totalCachedTokens = null;
+    this.totalCachedTokensSource = null;
+    this.perStreamTps = null;
+    this.perStreamPrefillTps = null;
+    this.generationTpsSource = null;
+    this.gpuMemoryUtilization = null;
+    this.kvCacheUsage = null;
+    this.kvPoolUsage = null;
+    this._clearKvPool();
+    this.preemptionsTotal = null;
+    this.mtpDraftedTotal = null;
+    this.mtpAcceptedTotal = null;
+    this.ttftSeconds = null;
+    this.ttftSecondsTotal = null;
+    this.ttftCountTotal = null;
+    this.tpotSecondsTotal = null;
+    this.tpotCountTotal = null;
+    this.lastTtftSum = null;
+    this.lastTtftCount = null;
+    this._tesseraBase = null;
+    this._tokenCountsSeeded = false;
     this._markUnmeasured(reason);
     this.prefillTps = null;
     this.prefillTpsSource = null;
@@ -2627,8 +2659,8 @@ export class LlmProbe {
       const value = this._getPromMetric(txt, `tessera:${name}`);
       return Number.isFinite(value) && value >= 0 ? value : null;
     };
-    const vllmGauge = (name) => {
-      const value = this._getPromMetric(txt, `vllm:${name}`);
+    const gauge = (namespace, name) => {
+      const value = this._getPromMetric(txt, `${namespace}:${name}`);
       return Number.isFinite(value) && value >= 0 ? value : null;
     };
 
@@ -2672,7 +2704,7 @@ export class LlmProbe {
       this._tesseraBase = null;
       this._tokenCountsSeeded = false;
       this.totalPromptTokens = prompt;
-      if (generated != null) this.totalOutputTokens = generated;
+      this.totalOutputTokens = generated ?? null;
     }
     this.totalCachedTokens = cached;
     this.totalCachedTokensSource = null;
@@ -2722,16 +2754,27 @@ export class LlmProbe {
     this.perStreamPrefillTps = null;
     this.prefixCacheHitRate = null;
 
-    const kvSize = vllmGauge("kv_cache_size_tokens");
-    const kvActive = vllmGauge("kv_active_tokens");
+    const native = {
+      size: gauge("tessera", "kv_cache_size_tokens"),
+      active: gauge("tessera", "kv_active_tokens"),
+    };
+    const vllm = {
+      size: gauge("vllm", "kv_cache_size_tokens"),
+      active: gauge("vllm", "kv_active_tokens"),
+    };
+    const nativeComplete = native.size != null && native.active != null;
+    const vllmComplete = vllm.size != null && vllm.active != null;
+    const pair = nativeComplete ? native : vllmComplete ? vllm : null;
+    const kvSize = pair ? pair.size : (native.size ?? vllm.size);
+    const kvActive = pair ? pair.active : null;
     this._clearKvPool();
     this.kvPoolUsage = null;
     this.kvCacheTokens = kvSize;
     this.kvCacheUsageBasis = kvSize != null ? "pool" : null;
-    this.kvCacheUsage = kvSize != null && kvSize > 0 && kvActive != null
+    this.kvCacheUsage = pair && kvSize > 0 && kvActive != null
       ? Math.min(1, Math.max(0, kvActive / kvSize))
       : null;
-    this.kvCacheTokensAvailable = kvSize != null && kvActive != null
+    this.kvCacheTokensAvailable = pair && kvSize != null && kvActive != null
       ? Math.max(0, Math.round(kvSize - kvActive))
       : null;
 
@@ -6254,8 +6297,8 @@ export class LlmProbe {
       available: metricsLive,
       via: this._tunnel ? "ssh-tunnel" : "direct",
       backend: this.backendType,
-      modelId: this.modelId || (this.models.length > 0 ? this.models[0] : null),
-      modelPath: this.modelPath || null,
+      modelId: metricsLive ? this.modelId || (this.models.length > 0 ? this.models[0] : null) : null,
+      modelPath: metricsLive ? this.modelPath || null : null,
       /**
        * Only vLLM, Tessera, TensorFold, ignis, llama.cpp, basalt and rexl3 report a version we read today; other backends stay null.
        * A probe that is no longer measuring (the endpoint closed, or an API key was added so
@@ -6277,7 +6320,11 @@ export class LlmProbe {
       ...(metricsLive && Array.isArray(this.installedModels) ? { installedModels: [...this.installedModels] } : {}),
       // Strata advertises aliases for one loaded engine, sharing its native
       // context limit. Genuine multi-model routers still have no shared limit.
-      contextLength: this.models.length > 1 && this.backendType !== "strata" ? null : this.contextLength,
+      contextLength: metricsLive
+        ? this.models.length > 1 && this.backendType !== "strata"
+          ? null
+          : this.contextLength
+        : null,
       gpuMemoryUtilization: this.gpuMemoryUtilization,
       slotsActive: this.slotsActive,
       slotsTotal: this.slotsTotal,
@@ -6395,7 +6442,7 @@ export class LlmProbe {
       prefillActive: false,
       cachedPrefillTps: null,
       uncachedPrefillTps: null,
-      totalOutputTokens: 0,
+      totalOutputTokens: this.backendType === "tessera" ? null : 0,
       totalCachedTokens: null,
       totalCachedTokensSource: null,
       prefillProgressTokens: null,
