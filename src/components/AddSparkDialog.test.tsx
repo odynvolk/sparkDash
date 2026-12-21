@@ -167,6 +167,8 @@ describe("AddSparkDialog keyboard contract", () => {
     expect(ports()).toBe("1234, 11434");
     await click(/^Ollama :11434/);
     expect(ports()).toBe("1234, 11434");
+    await click(/^Tessera :8080/);
+    expect(ports()).toBe("1234, 11434, 8080");
     await click(/^Infernix :8080/);
     expect(ports()).toBe("1234, 11434, 8080");
 

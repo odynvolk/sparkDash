@@ -711,6 +711,14 @@ export function LlmPanel({
             >
               Infernix :8080
             </button>
+            <button
+              type="button"
+              title={t("llm.settings.tesseraPreset")}
+              onClick={() => setPortDraft("8080")}
+              className="btn btn--sm"
+            >
+              Tessera :8080
+            </button>
           </div>
           <label className="sp-field">
             <span className="eyebrow">{t("llm.settings.apiKey")}</span>

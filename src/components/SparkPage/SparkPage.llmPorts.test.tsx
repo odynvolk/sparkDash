@@ -52,7 +52,7 @@ vi.mock("../../api/client", () => ({
   removeLlmPort: vi.fn(),
 }));
 
-import { removeLlmPort } from "../../api/client";
+import { addLlmPort, removeLlmPort } from "../../api/client";
 import { SparkPage } from "./SparkPage";
 
 function makeLlm(overrides: Partial<LlmMetrics> = {}): LlmMetrics {
@@ -70,6 +70,7 @@ function makeSparkWithPorts(llmPorts: number[], llmMetrics: LlmMetrics[]) {
 }
 
 beforeEach(async () => {
+  vi.mocked(addLlmPort).mockReset();
   vi.mocked(removeLlmPort).mockReset();
   await act(async () => {
     await setLocale("en");
@@ -243,6 +244,20 @@ describe("SparkPage LLM port ordering and collapsing", () => {
     const bar = container.querySelector(".sp-idle-ports");
     expect(bar).not.toBeNull();
     expect(bar!.textContent).toContain(":18889");
+  });
+
+  it("adds Tessera's default port from the add-port presets", async () => {
+    vi.mocked(addLlmPort).mockResolvedValue({ success: true, llmPorts: [8888, 8080] });
+    const spark = makeSparkWithPorts([8888], [makeLlm()]);
+    const { container } = render(<SparkPage spark={spark} temperatureUnit="celsius" />);
+    await flush();
+
+    act(() => container.querySelector<HTMLButtonElement>(".sp-add-port-btn")!.click());
+    const preset = [...container.querySelectorAll("button")].find(button => button.textContent === "Tessera :8080")!;
+    expect(preset.title).toBe("Tessera default port");
+    await act(async () => preset.click());
+
+    expect(addLlmPort).toHaveBeenCalledExactlyOnceWith("spark-1", 8080);
   });
 
   it("renders localized labels in zh-CN", async () => {

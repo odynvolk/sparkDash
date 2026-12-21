@@ -86,6 +86,7 @@ const SERVER_PRESETS = [
   { name: "Ollama", port: 11434 },
   { name: "TensorFold", port: 8888 },
   { name: "Infernix", port: 8080 },
+  { name: "Tessera", port: 8080 },
 ] as const;
 
 export function AddSparkDialog({ open, onClose, onAdded, defaultLlmPort = 8888 }: AddSparkDialogProps) {
@@ -461,7 +462,7 @@ export function AddSparkDialog({ open, onClose, onAdded, defaultLlmPort = 8888 }
                     <span className="eyebrow">{t("add.presets")}</span>
                     {SERVER_PRESETS.map((preset) => (
                       <button
-                        key={preset.port}
+                        key={preset.name}
                         type="button"
                         className="btn btn--sm"
                         title={t("add.presetTitle", { name: preset.name, port: preset.port })}

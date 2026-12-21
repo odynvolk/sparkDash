@@ -307,6 +307,14 @@ export function SparkPage({
           >
             Infernix :8080
           </button>
+          <button
+            type="button"
+            title={t("page.tessera")}
+            onClick={() => void handleAddPort(8080)}
+            className="btn btn--sm"
+          >
+            Tessera :8080
+          </button>
         </div>
       </div>
     ) : (

@@ -119,6 +119,15 @@ it("keeps unknown, active, idle and engine-state semantics across languages", as
   noWrites();
 });
 
+it("fills Tessera's default port from the settings presets", () => {
+  const { container } = render(<LlmPanel llm={llm()} sparkId="tessera" llmPort={8888} />);
+  act(() => button(container, "Settings").click());
+  const preset = button(container, "Tessera :8080");
+  expect(preset.title).toBe("Fill Tessera's default port (8080)");
+  act(() => preset.click());
+  expect(container.querySelector<HTMLInputElement>('input[type="number"]')!.value).toBe("8080");
+});
+
 it("retains settings drafts, duplicate-port feedback and pending saves with identical payloads", async () => {
   const { container } = render(<LlmPanel llm={llm()} sparkId="drafts" llmPort={8888} llmPorts={[8888, 9000]} hasApiKey />);
   act(() => button(container, "Settings").click());
