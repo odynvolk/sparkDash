@@ -169,9 +169,9 @@ function creditBucket(bucket, modelId, dOut, dIn, dCached, cachedReported) {
     (bucket[modelId] = { promptTokens: 0, completionTokens: 0, cachedTokens: 0, cacheReported: false, unreportedPromptTokens: 0 });
   if (cachedReported) row.cacheReported = true;
   if (dOut > 0) addTokensTo(row, "completionTokens", dOut);
-  if (dIn != null && dIn > 0) addTokensTo(row, "promptTokens", dIn);
-  if (!cachedReported && dIn != null && dIn > 0) addTokensTo(row, "unreportedPromptTokens", dIn);
-  if (dCached != null && dCached > 0) addTokensTo(row, "cachedTokens", dCached);
+  if (!isNullish(dIn) && dIn > 0) addTokensTo(row, "promptTokens", dIn);
+  if (!cachedReported && !isNullish(dIn) && dIn > 0) addTokensTo(row, "unreportedPromptTokens", dIn);
+  if (!isNullish(dCached) && dCached > 0) addTokensTo(row, "cachedTokens", dCached);
   if (row.cachedTokens > row.promptTokens) {
     addTokensTo(row, "promptTokens", row.cachedTokens - row.promptTokens);
   }
@@ -190,7 +190,7 @@ function settleUnreported(row) {
  * takes the sum of its retained unreported days, a lower bound when older days were pruned.
  */
 function backfillUnreported(series) {
-  const endpointReports = series.counters.cached != null;
+  const endpointReports = !isNullish(series.counters.cached);
   const unknownByModel = new Map();
   for (const [name, buckets] of [["daily", series.daily], ["hourly", series.hourly]]) {
     for (const models of Object.values(buckets || {})) {
@@ -210,8 +210,16 @@ function backfillUnreported(series) {
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const DEFAULT_LEDGER_PATH = LLM_TOKEN_JSON_PATH;
 
+function isNullish(value) {
+  return value === null || value === undefined;
+}
+
+function isValidPort(value) {
+  return Number.isInteger(value) && value >= 1 && value <= 65535;
+}
+
 function finiteCount(v) {
-  if (v == null) return null;
+  if (isNullish(v)) return null;
   const n = Number(v);
   return Number.isFinite(n) && n >= 0 ? n : null;
 }
@@ -244,11 +252,19 @@ export function extractTokenObservations(snapshots, { includeInvalid = false } =
     const portEntries = Array.isArray(entries) ? entries : [];
     for (let i = 0; i < ports.length; i++) {
       const port = ports[i];
-      if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
-      const entry = portEntries[i];
-      const rawModel = typeof entry?.modelId === "string" ? entry.modelId.trim() : "";
+      if (!isValidPort(port)) continue;
+      const explicit = portEntries.find((candidate) => isValidPort(candidate?.port) && candidate.port === port);
+      const positioned = aligned ? portEntries[i] : undefined;
+      const entry = explicit || (positioned && isNullish(positioned.port) ? positioned : undefined);
+      if (!entry) {
+        if (includeInvalid) {
+          rows.push({ sparkId, port, modelId: null, output: null, prompt: null, cached: null, cachedSource: null, invalid: true });
+        }
+        continue;
+      }
+      const rawModel = typeof entry.modelId === "string" ? entry.modelId.trim() : "";
       const modelId = rawModel ? rawModel.slice(0, MODEL_ID_MAX_LEN) : null;
-      if (entry?.available !== true) {
+      if (entry.available !== true) {
         if (includeInvalid) {
           rows.push({ sparkId, port, modelId, output: null, prompt: null, cached: null, cachedSource: null, invalid: true });
         }
@@ -257,8 +273,8 @@ export function extractTokenObservations(snapshots, { includeInvalid = false } =
       if (entry.measurementValid === false) {
         const output = finiteCount(entry.totalOutputTokens);
         const prompt = finiteCount(entry.totalPromptTokens);
-        if (includeInvalid && entry.backend === "tessera" && output != null && prompt != null) {
-          const cached = entry.totalCachedTokens == null ? null : finiteCount(entry.totalCachedTokens);
+        if (includeInvalid && entry.backend === "tessera" && !isNullish(output) && !isNullish(prompt)) {
+          const cached = isNullish(entry.totalCachedTokens) ? null : finiteCount(entry.totalCachedTokens);
           const cachedSource = typeof entry.totalCachedTokensSource === "string" ? entry.totalCachedTokensSource : null;
           rows.push({ sparkId, port, modelId, output, prompt, cached, cachedSource, reseed: true });
         } else if (includeInvalid) {
@@ -267,14 +283,14 @@ export function extractTokenObservations(snapshots, { includeInvalid = false } =
         continue;
       }
       const output = finiteCount(entry.totalOutputTokens);
-      if (output == null) {
+      if (isNullish(output)) {
         if (includeInvalid) {
           rows.push({ sparkId, port, modelId, output: null, prompt: null, cached: null, cachedSource: null, invalid: true });
         }
         continue;
       }
-      const prompt = entry.totalPromptTokens == null ? null : finiteCount(entry.totalPromptTokens);
-      const cached = entry.totalCachedTokens == null ? null : finiteCount(entry.totalCachedTokens);
+      const prompt = isNullish(entry.totalPromptTokens) ? null : finiteCount(entry.totalPromptTokens);
+      const cached = isNullish(entry.totalCachedTokens) ? null : finiteCount(entry.totalCachedTokens);
       const cachedSource = typeof entry.totalCachedTokensSource === "string" ? entry.totalCachedTokensSource : null;
       rows.push({ sparkId, port, modelId, output, prompt, cached, cachedSource });
     }
@@ -340,8 +356,8 @@ export class LlmTokenLedger {
         lastModelId: typeof value.lastModelId === "string" ? value.lastModelId : null,
         counters: {
           output: finiteCount(value.counters?.output),
-          prompt: value.counters?.prompt == null ? null : finiteCount(value.counters.prompt),
-          cached: value.counters?.cached == null ? null : finiteCount(value.counters.cached),
+          prompt: isNullish(value.counters?.prompt) ? null : finiteCount(value.counters.prompt),
+          cached: isNullish(value.counters?.cached) ? null : finiteCount(value.counters.cached),
           cachedSource: typeof value.counters?.cachedSource === "string" ? value.counters.cachedSource : null,
         },
         models,
@@ -375,6 +391,33 @@ export class LlmTokenLedger {
       this.flush();
     }
     return removed;
+  }
+
+  /** Invalidate baselines for series absent from the current snapshots. */
+  reconcile(snapshots, now = Date.now()) {
+    const active = new Set();
+    for (const snap of Array.isArray(snapshots) ? snapshots : []) {
+      if (!snap || typeof snap.id !== "string" || !snap.id || !Array.isArray(snap.llmPorts)) continue;
+      for (const port of snap.llmPorts) {
+        if (isValidPort(port)) active.add(seriesKey(snap.id, port));
+      }
+    }
+
+    let changed = false;
+    for (const [key, series] of Object.entries(this._data.series)) {
+      if (active.has(key)) continue;
+      this._fallbackStreak.delete(key);
+      if (isNullish(series.counters.output)) continue;
+      series.counters.output = null;
+      series.updatedAt = now;
+      changed = true;
+    }
+    if (changed) {
+      this._dirty = true;
+      this.flush();
+      if (this._dirty) this._scheduleFlush();
+    }
+    return changed;
   }
 
   _scheduleFlush() {
@@ -420,20 +463,20 @@ export class LlmTokenLedger {
         obs.invalid !== true &&
         obs.valid !== false &&
         obs.available !== false &&
-        finiteCount(obs.output) != null &&
-        finiteCount(obs.prompt) != null;
+        !isNullish(finiteCount(obs.output)) &&
+        !isNullish(finiteCount(obs.prompt));
       const invalid = obs.reseed === true
         ? !reseed
         : obs.invalid === true ||
           obs.valid === false ||
           obs.available === false ||
           obs.measurementValid === false ||
-          obs.output == null;
+          isNullish(obs.output);
       if (invalid) {
         // Do not create a series for an endpoint that has never been seen validly.
         if (!series) continue;
         this._fallbackStreak.delete(key);
-        if (series.counters.output != null) {
+        if (!isNullish(series.counters.output)) {
           // Null output invalidates the whole baseline; the next valid sample seeds it.
           // Keep cached metadata so existing rows retain their cache flags and totals.
           series.counters.output = null;
@@ -473,7 +516,7 @@ export class LlmTokenLedger {
 
       // First observation after start/reload, or an explicit counter reseed,
       // only replaces the baseline without crediting a delta.
-      if (reseed || series.counters.output == null) {
+      if (reseed || isNullish(series.counters.output)) {
         series.counters.output = obs.output;
         series.counters.prompt = obs.prompt;
         series.counters.cached = obs.cached;
@@ -486,7 +529,7 @@ export class LlmTokenLedger {
 
       const dOut = obs.output - series.counters.output;
       let dIn =
-        obs.prompt != null && series.counters.prompt != null
+        !isNullish(obs.prompt) && !isNullish(series.counters.prompt)
           ? obs.prompt - series.counters.prompt
           : null;
       // The probe switched the counter it reads cached tokens from (a new
@@ -497,7 +540,7 @@ export class LlmTokenLedger {
       // prompt tokens (#448).
       const cachedSourceChanged = (obs.cachedSource ?? null) !== (series.counters.cachedSource ?? null);
       let dCached =
-        obs.cached != null && series.counters.cached != null && !cachedSourceChanged
+        !isNullish(obs.cached) && !isNullish(series.counters.cached) && !cachedSourceChanged
           ? obs.cached - series.counters.cached
           : null;
       series.counters.output = obs.output;
@@ -512,17 +555,17 @@ export class LlmTokenLedger {
         changed = true;
         continue;
       }
-      if (dIn != null && (dIn < 0 || dIn > MAX_CREDITABLE_DELTA)) {
+      if (!isNullish(dIn) && (dIn < 0 || dIn > MAX_CREDITABLE_DELTA)) {
         dIn = null;
       }
-      if (dCached != null && (dCached < 0 || dCached > MAX_CREDITABLE_DELTA)) {
+      if (!isNullish(dCached) && (dCached < 0 || dCached > MAX_CREDITABLE_DELTA)) {
         dCached = null;
       }
 
-      if (dOut > 0 || (dIn != null && dIn > 0)) {
+      if (dOut > 0 || (!isNullish(dIn) && dIn > 0)) {
         // Only some engine builds publish a cumulative cached-prompt counter. When this
         // one does not, the sample must read as "unknown", not as a cache miss.
-        const cachedReported = dCached != null;
+        const cachedReported = !isNullish(dCached);
         let row = series.models[modelId];
         if (!row) {
           row = { promptTokens: 0, completionTokens: 0, cachedTokens: 0, cacheReported: false, unreportedPromptTokens: 0, lastSeenAt: now };
@@ -530,9 +573,9 @@ export class LlmTokenLedger {
         }
         if (cachedReported) row.cacheReported = true;
         if (dOut > 0) addTokensTo(row, "completionTokens", dOut);
-        if (dIn != null && dIn > 0) addTokensTo(row, "promptTokens", dIn);
-        if (!cachedReported && dIn != null && dIn > 0) addTokensTo(row, "unreportedPromptTokens", dIn);
-        if (dCached != null && dCached > 0) addTokensTo(row, "cachedTokens", dCached);
+        if (!isNullish(dIn) && dIn > 0) addTokensTo(row, "promptTokens", dIn);
+        if (!cachedReported && !isNullish(dIn) && dIn > 0) addTokensTo(row, "unreportedPromptTokens", dIn);
+        if (!isNullish(dCached) && dCached > 0) addTokensTo(row, "cachedTokens", dCached);
         // Keep cached ⊆ prompt: a bigger cached delta means the backend
         // backfilled cache stats for older traffic (or counted buckets
         // slightly differently). Absorb the excess into the prompt bucket.
@@ -619,8 +662,8 @@ export class LlmTokenLedger {
       if (sep <= 0) continue;
       let models;
       // Legacy rows carry no flag: fall back to "does this endpoint publish a cached counter".
-      const endpointReports = s.counters?.cached != null;
-      if (hourCount != null) {
+      const endpointReports = !isNullish(s.counters?.cached);
+      if (!isNullish(hourCount)) {
         const wanted = new Set();
         const HOUR_MS = 3_600_000;
         const currentHourStart = Math.floor(nowMs / HOUR_MS) * HOUR_MS;
@@ -651,7 +694,7 @@ export class LlmTokenLedger {
           unreportedPromptTokens: row.unreportedPromptTokens,
           lastSeenAt: null,
         }));
-      } else if (dayCount == null) {
+      } else if (isNullish(dayCount)) {
         models = Object.entries(s.models).map(([modelId, row]) => {
           const reported = cacheReportedOf(row, endpointReports);
           return {
@@ -717,7 +760,7 @@ export class LlmTokenLedger {
       });
     }
     series.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-    return { range: dayCount == null && hourCount == null ? "all" : range, series };
+    return { range: isNullish(dayCount) && isNullish(hourCount) ? "all" : range, series };
   }
 }
 
@@ -736,7 +779,7 @@ LlmTokenLedger.prototype.history = function history(nowMs = Date.now()) {
     if (sep <= 0) continue;
     const sparkId = key.slice(0, sep);
     const port = Number(key.slice(sep + 1));
-    const endpointReports = s.counters?.cached != null;
+    const endpointReports = !isNullish(s.counters?.cached);
     const collect = (buckets, into) => {
       for (const [t, models] of Object.entries(buckets || {})) {
         for (const [modelId, r] of Object.entries(models)) {

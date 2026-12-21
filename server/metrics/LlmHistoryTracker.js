@@ -51,6 +51,24 @@ export function createLlmHistoryTracker() {
       if (typeof unitId === "string") units.delete(unitId);
     },
 
+    reconcile(snapshots) {
+      const current = new Map();
+      for (const snap of Array.isArray(snapshots) ? snapshots : []) {
+        if (!snap || typeof snap.id !== "string" || !snap.id) continue;
+        current.set(snap.id, new Set(Array.isArray(snap.llmPorts) ? snap.llmPorts : []));
+      }
+      for (const [unitId, ports] of units) {
+        const configured = current.get(unitId);
+        if (!configured) {
+          units.delete(unitId);
+          continue;
+        }
+        for (const port of ports.keys()) {
+          if (!configured.has(port)) ports.delete(port);
+        }
+      }
+    },
+
     record(snapshot, atMs, isFresh = () => true) {
       const unitId = snapshot?.id;
       if (!snapshot || snapshot.online !== true || !isFresh("llm")) {
@@ -60,6 +78,7 @@ export function createLlmHistoryTracker() {
       if (typeof unitId !== "string" || unitId === "") return {};
       const entries = Array.isArray(snapshot.metrics?.llm) ? snapshot.metrics.llm : [];
       const configured = Array.isArray(snapshot.llmPorts) ? snapshot.llmPorts : [];
+      const configuredPorts = new Set(configured);
       let ports = units.get(unitId);
       if (!ports) {
         ports = new Map();
@@ -70,7 +89,7 @@ export function createLlmHistoryTracker() {
 
       entries.forEach((entry, index) => {
         const port = Number.isInteger(entry?.port) ? entry.port : configured[index];
-        if (!Number.isInteger(port) || !configured.includes(port)) return;
+        if (!Number.isInteger(port) || !configuredPorts.has(port)) return;
         seenPorts.add(port);
         if (entry?.available !== true || entry?.measurementValid === false) {
           const seedTessera =
@@ -135,8 +154,8 @@ export function createLlmHistoryTracker() {
         }
       });
 
-      for (const port of configured) {
-        if (!seenPorts.has(port)) ports.delete(port);
+      for (const port of ports.keys()) {
+        if (!configuredPorts.has(port) || !seenPorts.has(port)) ports.delete(port);
       }
 
       return out;

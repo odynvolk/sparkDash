@@ -266,6 +266,16 @@ function SparkCardImpl({
   const liveHead = usableHead(headSpark);
   const headLlmList = Array.isArray(liveHead?.metrics.llm) ? liveHead.metrics.llm : [];
   const headLlm = headLlmList.find((l) => l.available) ?? null;
+  let workerHeadPrefill = "";
+  if (headLlm?.prefillTpsSource?.startsWith("completed-")) {
+    let prefillValue: string;
+    if (headLlm.prefillTps === null || headLlm.prefillTps === undefined) {
+      prefillValue = "—";
+    } else {
+      prefillValue = Math.round(headLlm.prefillTps).toLocaleString();
+    }
+    workerHeadPrefill = t("card.workerHeadCompletedPrefill", { value: prefillValue });
+  }
   // Why the head reports no model, without asserting that none is loaded: a head
   // that is cold-starting, switching model or simply not monitored produces the same
   // empty probe state as an idle one, so its readiness is unknown, not established.
@@ -660,7 +670,7 @@ function SparkCardImpl({
                       backend: backendLabel(headLlm.backend) ?? headLlm.backend ?? "LLM",
                       decode: headLlm.measurementValid === false ? "—" : headLlm.generationTps.toFixed(1),
                       perStream: headLlm.perStreamTps != null ? t("card.workerHeadCompletedDecode", { value: headLlm.perStreamTps.toFixed(1) }) : "",
-                      prefill: headLlm.prefillTpsSource?.startsWith("completed-") ? t("card.workerHeadCompletedPrefill", { value: Math.round(headLlm.prefillTps ?? 0).toLocaleString() }) : "",
+                      prefill: workerHeadPrefill,
                     })
                   : headSpark
                     ? headSpark.online

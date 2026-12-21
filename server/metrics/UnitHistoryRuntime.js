@@ -124,11 +124,11 @@ export function createUnitHistoryRuntime({
   setIntervalFn = setInterval,
   clearIntervalFn = clearInterval,
   logError = console.error,
+  llmTracker = createLlmHistoryTracker(),
 }) {
   let started = false;
   let stopped = false;
   let sampleTimer = null;
-  const llmTracker = createLlmHistoryTracker();
 
   const reportError = (message, error) => {
     try {
@@ -143,6 +143,7 @@ export function createUnitHistoryRuntime({
     try {
       const atMs = now();
       const snapshots = orderedSnapshots();
+      llmTracker.reconcile?.(snapshots);
       for (const snap of snapshots) {
         try {
           recordGpuSample(store, snap, atMs);

@@ -243,6 +243,75 @@ test("a shorter llm array clears only missing configured ports", () => {
   assert.equal(recovered[llmKey(8889, "genTokens")], undefined);
 });
 
+test("empty or non-array llmPorts clear port baselines", () => {
+  for (const llmPorts of [[], null, {}]) {
+    const tracker = createLlmHistoryTracker();
+    tracker.record(snap(), 1_000, () => true);
+    assert.deepEqual(
+      tracker.record(
+        snap({ llmPorts }, { totalOutputTokens: 110 }),
+        2_000,
+        () => true
+      ),
+      {}
+    );
+
+    const recovered = tracker.record(
+      snap({}, { totalOutputTokens: 120 }),
+      3_000,
+      () => true
+    );
+    assert.equal(recovered[llmKey(8888, "genTokens")], undefined);
+  }
+});
+
+test("a removed port is reseeded when it returns", () => {
+  const tracker = createLlmHistoryTracker();
+  const base = { ...snap().metrics.llm[0] };
+  const entry = (port, totalOutputTokens) => ({ ...base, port, totalOutputTokens });
+  const snapshot = (llmPorts, entries) =>
+    snap({ llmPorts, metrics: { llm: entries } });
+
+  tracker.record(
+    snapshot([8888, 8889], [entry(8888, 100), entry(8889, 200)]),
+    1_000,
+    () => true
+  );
+  tracker.record(snapshot([8888], [entry(8888, 110)]), 2_000, () => true);
+
+  const recovered = tracker.record(
+    snapshot([8888, 8889], [entry(8888, 120), entry(8889, 250)]),
+    3_000,
+    () => true
+  );
+  assert.equal(recovered[llmKey(8888, "genTokens")], 10);
+  assert.equal(recovered[llmKey(8889, "genTokens")], undefined);
+});
+
+test("reconcile clears empty or invalid port configuration without disturbing siblings", () => {
+  for (const llmPorts of [[], null, {}, undefined]) {
+    const tracker = createLlmHistoryTracker();
+    const sibling = snap({ id: "sibling" });
+    tracker.record(snap(), 1_000, () => true);
+    tracker.record(sibling, 1_000, () => true);
+
+    tracker.reconcile([snap({ llmPorts }), sibling]);
+    const recovered = tracker.record(
+      snap({}, { totalOutputTokens: 1_000 }),
+      2_000,
+      () => true
+    );
+    assert.equal(recovered[llmKey(8888, "genTokens")], undefined);
+
+    const siblingValues = tracker.record(
+      snap({ id: "sibling" }, { totalOutputTokens: 110 }),
+      2_000,
+      () => true
+    );
+    assert.equal(siblingValues[llmKey(8888, "genTokens")], 10);
+  }
+});
+
 test("offline recovery reseeds counters before crediting deltas", () => {
   const tracker = createLlmHistoryTracker();
   tracker.record(snap(), 1_000, () => true);

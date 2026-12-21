@@ -237,6 +237,17 @@ describe("SparkCard", () => {
   });
 });
 
+describe("SparkCard worker head completed prefill", () => {
+  it("shows an em dash instead of zero when the completed prefill rate is unavailable", () => {
+    const headSpark = head(true);
+    Object.assign(headSpark.metrics.llm[0], { prefillTps: null, prefillTpsSource: "completed-effective" });
+    const { container } = render(<SparkCard spark={worker()} headSpark={headSpark} temperatureUnit="celsius" />);
+    const hint = container.querySelector(".ov-launch__hint")?.textContent;
+    expect(hint).toContain("— prefill, incl. cached");
+    expect(hint).not.toContain("0 prefill");
+  });
+});
+
 describe("SparkCard per-stream decode rate", () => {
   it("shows the per-stream rate when the engine reports one", () => {
     const spark = head(true);

@@ -82,19 +82,50 @@ test("extractTokenObservations: includeInvalid marks absent ports and length mis
     invalid("spark-absent", 8888),
     invalid("spark-absent", 8000),
     invalid("spark-not-array", 9000),
-    {
-      sparkId: "spark-mismatch",
-      port: 8888,
-      modelId: "org/a",
-      output: 10,
-      prompt: 100,
-      cached: null,
-      cachedSource: null,
-    },
+    invalid("spark-mismatch", 8888),
     invalid("spark-mismatch", 8000),
   ]);
   // The default remains the existing skip behavior for mismatched snapshots.
   assert.deepEqual(extractTokenObservations(snapshots), []);
+});
+
+test("extractTokenObservations: explicit ports survive reordering and mismatches never cross-wire entries", () => {
+  const entry = (port, output, modelId) => ({
+    port,
+    available: true,
+    modelId,
+    totalOutputTokens: output,
+    totalPromptTokens: output * 10,
+  });
+  const reordered = [{
+    id: "spark-reordered",
+    llmPorts: [8888, 8000],
+    metrics: { llm: [entry(8000, 200, "org/8000"), entry(8888, 100, "org/8888")] },
+  }];
+  assert.deepEqual(extractTokenObservations(reordered).map((row) => [row.port, row.modelId, row.output]), [
+    [8888, "org/8888", 100],
+    [8000, "org/8000", 200],
+  ]);
+
+  const mismatch = [{
+    id: "spark-mismatch",
+    llmPorts: [8888, 8000],
+    metrics: { llm: [entry(9000, 900, "org/9000"), entry(8000, 200, "org/8000")] },
+  }];
+  assert.deepEqual(extractTokenObservations(mismatch).map((row) => [row.port, row.output]), [[8000, 200]]);
+  const rows = extractTokenObservations(mismatch, { includeInvalid: true });
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows[0], {
+    sparkId: "spark-mismatch",
+    port: 8888,
+    modelId: null,
+    output: null,
+    prompt: null,
+    cached: null,
+    cachedSource: null,
+    invalid: true,
+  });
+  assert.deepEqual([rows[1].port, rows[1].output, rows[1].invalid], [8000, 200, undefined]);
 });
 
 test("LlmTokenLedger: Tessera invalid rates reseed counters without crediting a delta", () => {
@@ -567,6 +598,52 @@ test("LlmTokenLedger: persistence round-trips counters", () => {
   assert.equal(s.models[0].promptTokens, 90);
 });
 
+test("LlmTokenLedger.reconcile: invalidates stale series without losing history and persists re-add baselines", () => {
+  const ledger = tmpLedger();
+  const t0 = Date.UTC(2026, 10, 26, 12, 0, 0);
+  const first = (output, prompt, cached, cachedSource) => ({
+    ...obs("spark-a", 8888, "org/a", output, prompt, cached),
+    cachedSource,
+  });
+  const other = (output, prompt) => obs("spark-a", 8000, "org/b", output, prompt);
+  ledger.record([first(100, 1000, 100, "scheduler"), other(100, 1000)], t0);
+  ledger.record([first(150, 1500, 200, "scheduler"), other(150, 1500)], t0 + 10_000);
+  ledger.flush();
+  const before = JSON.parse(fs.readFileSync(ledger.filePath, "utf8")).series;
+
+  ledger.reconcile([{ id: "spark-a", llmPorts: [8888], metrics: { llm: [] } }], t0 + 20_000);
+  let saved = JSON.parse(fs.readFileSync(ledger.filePath, "utf8")).series;
+  assert.equal(saved["spark-a:8000"].counters.output, null);
+  assert.equal(saved["spark-a:8888"].counters.output, 150);
+  assert.deepEqual(saved["spark-a:8000"].models, before["spark-a:8000"].models);
+  assert.deepEqual(saved["spark-a:8000"].daily, before["spark-a:8000"].daily);
+  assert.deepEqual(saved["spark-a:8000"].hourly, before["spark-a:8000"].hourly);
+  assert.equal(saved["spark-a:8000"].lastModelId, "org/b");
+  assert.equal(saved["spark-a:8000"].counters.cached, before["spark-a:8000"].counters.cached);
+  assert.equal(saved["spark-a:8000"].counters.cachedSource, before["spark-a:8000"].counters.cachedSource);
+
+  ledger.reconcile([{ id: "spark-a", llmPorts: [] }], t0 + 30_000);
+  saved = JSON.parse(fs.readFileSync(ledger.filePath, "utf8")).series;
+  assert.equal(saved["spark-a:8888"].counters.output, null);
+  assert.ok(saved["spark-a:8888"].daily);
+  assert.ok(saved["spark-a:8888"].hourly);
+
+  ledger.record([first(200, 2000, 200, "scheduler")], t0 + 40_000);
+  ledger.reconcile([], t0 + 50_000);
+  saved = JSON.parse(fs.readFileSync(ledger.filePath, "utf8")).series;
+  assert.equal(saved["spark-a:8888"].counters.output, null);
+  ledger.close();
+
+  const reopened = new LlmTokenLedger(ledger.filePath);
+  reopened.record([{ ...first(1000, 10_000, 1000, "scheduler"), modelId: "org/readded" }], t0 + 60_000);
+  reopened.record([{ ...first(1100, 11_000, 1100, "scheduler"), modelId: "org/readded" }], t0 + 70_000);
+  const model = reopened.snapshot().series.find((series) => series.port === 8888).models.find((row) => row.modelId === "org/readded");
+  assert.equal(model.completionTokens, 100);
+  assert.equal(model.promptTokens, 1000);
+  assert.equal(model.cachedTokens, 100);
+  reopened.close();
+});
+
 test("LlmTokenRuntime: tick pulls observations via orderedSnapshots and route registers", () => {
   const ledger = tmpLedger();
   let ticks = 0;
@@ -808,6 +885,45 @@ test("LlmTokenRuntime: unavailable endpoints invalidate existing baselines but n
   assert.equal(s.models[0].completionTokens, 100);
   assert.equal(s.models[0].promptTokens, 600);
   assert.equal(s.models[0].cachedTokens, 150);
+  assert.equal(runtime.stop(), true);
+});
+
+test("LlmTokenRuntime: a removed monitor is invalidated and re-add only credits new traffic", () => {
+  const ledger = tmpLedger();
+  const t0 = Date.UTC(2026, 10, 26, 12, 0, 0);
+  let now = t0;
+  let tick;
+  const entry = (output, prompt) => ({
+    available: true,
+    modelId: "org/a",
+    totalOutputTokens: output,
+    totalPromptTokens: prompt,
+  });
+  let snapshots = [{ id: "spark-a", llmPorts: [8888], metrics: { llm: [entry(100, 1000)] } }];
+  const runtime = createLlmTokenRuntime({
+    ledger,
+    orderedSnapshots: () => snapshots,
+    now: () => now,
+    setIntervalFn: (fn) => { tick = fn; return 1; },
+    clearIntervalFn: () => {},
+  });
+  runtime.start();
+
+  snapshots = [];
+  now = t0 + 10_000;
+  tick();
+  const invalidated = JSON.parse(fs.readFileSync(ledger.filePath, "utf8")).series["spark-a:8888"];
+  assert.equal(invalidated.counters.output, null);
+
+  snapshots = [{ id: "spark-a", llmPorts: [8888], metrics: { llm: [entry(1000, 10_000)] } }];
+  now = t0 + 20_000;
+  tick();
+  snapshots = [{ id: "spark-a", llmPorts: [8888], metrics: { llm: [entry(1100, 11_000)] } }];
+  now = t0 + 30_000;
+  tick();
+  const model = ledger.snapshot().series[0].models[0];
+  assert.equal(model.completionTokens, 100);
+  assert.equal(model.promptTokens, 1000);
   assert.equal(runtime.stop(), true);
 });
 

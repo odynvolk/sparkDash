@@ -14,6 +14,7 @@ import {
 } from "../UnitHistoryRuntime.js";
 import { SparkMonitor } from "../../sparks/SparkMonitor.js";
 import { COLLECTION_SUCCESS } from "../../collectors/SystemCollector.js";
+import { llmKey } from "../historyTiers.js";
 
 const T0 = Date.UTC(2026, 9, 1, 0, 0, 0);
 
@@ -72,7 +73,7 @@ function fakeTimers() {
   };
 }
 
-function setup(t, { enabled = false, snapshots = [snapshot("a")], monitor, cacheStore = null } = {}) {
+function setup(t, { enabled = false, snapshots = [snapshot("a")], monitor, cacheStore = null, llmTracker } = {}) {
   const dir = tmpDir(t);
   let clock = T0;
   const state = { enabled, snapshots };
@@ -87,6 +88,7 @@ function setup(t, { enabled = false, snapshots = [snapshot("a")], monitor, cache
   const runtime = createUnitHistoryRuntime({
     store,
     cacheStore,
+    llmTracker,
     orderedSnapshots: () => state.snapshots,
     monitors: { get: () => monitor ?? fakeMonitor({ collectedAt: clock }) },
     isEnabled: () => state.enabled,
@@ -177,6 +179,56 @@ test("an offline unit, or one whose collections went stale, records gaps", (t) =
   assert.deepEqual(store.query("a", "1h", T0).points, [], "stale for 60 s at a 2 s interval");
   assert.deepEqual(store.query("b", "1h", T0).points, []);
   assert.equal(store.get("b").t.length, 0, "offline: no GPU sample either");
+});
+
+test("a removed unit is reseeded on re-add without emitting a cross-gap counter delta", (t) => {
+  const { state, store, runtime, advance } = setup(t, { enabled: true });
+  const samples = [];
+  const recordSample = store.recordSample.bind(store);
+  store.recordSample = (units, atMs) => {
+    samples.push(units.map((unit) => ({ id: unit.id, values: { ...unit.values } })));
+    recordSample(units, atMs);
+  };
+  const llmSnapshot = (output) => {
+    const base = snapshot("a");
+    return {
+      ...base,
+      llmPorts: [8888],
+      metrics: {
+        ...base.metrics,
+        llm: [{
+          port: 8888,
+          available: true,
+          measurementValid: true,
+          totalOutputTokens: output,
+          totalPromptTokens: output * 10,
+        }],
+      },
+    };
+  };
+
+  state.snapshots = [llmSnapshot(100)];
+  runtime.sample();
+  state.snapshots = [];
+  advance(2_000);
+  runtime.sample();
+  state.snapshots = [llmSnapshot(1_000)];
+  advance(2_000);
+  runtime.sample();
+  assert.equal(samples[2][0].values[llmKey(8888, "genTokens")], undefined);
+
+  state.snapshots = [llmSnapshot(1_100)];
+  advance(2_000);
+  runtime.sample();
+  assert.equal(samples[3][0].values[llmKey(8888, "genTokens")], 100);
+});
+
+test("the runtime accepts a tracker double without reconcile", (t) => {
+  let records = 0;
+  const llmTracker = { record: () => { records++; return {}; } };
+  const { runtime } = setup(t, { enabled: true, llmTracker });
+  runtime.sample();
+  assert.equal(records, 1);
 });
 
 test("stop() writes synchronously and stops sampling", (t) => {
