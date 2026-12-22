@@ -113,6 +113,36 @@ test("pollServerGenerationRates reseeds when the counter source changes", async 
   assert.equal(samples.length, 1);
 });
 
+test("pollServerGenerationRates reseeds when a labeled series appears", async () => {
+  const controller = new AbortController();
+  const responses = [
+    'vllm:generation_tokens_total 1000\n',
+    `vllm:generation_tokens_total{engine="a"} 1000
+vllm:generation_tokens_total{engine="b"} 500
+`,
+    `vllm:generation_tokens_total{engine="a"} 1010
+vllm:generation_tokens_total{engine="b"} 510
+`,
+  ];
+  let index = 0;
+
+  const result = await withFetch(
+    async (url) => {
+      if (new URL(String(url)).pathname !== "/metrics") return notFoundResponse();
+      const text = responses[index];
+      index += 1;
+      if (index === responses.length) controller.abort();
+      return textResponse(text);
+    },
+    () => pollServerGenerationRates("http://metrics.test", controller.signal, 50)
+  );
+
+  assert.equal(index, responses.length);
+  assert.equal(result.samples, 1);
+  assert.ok(result.max > 0);
+  assert.ok(result.max < 1000, `new labeled series polluted the delta: ${result.max} tok/s`);
+});
+
 test("pollServerGenerationRates reseeds when the health fallback backend changes", async () => {
   const controller = new AbortController();
   const responses = [

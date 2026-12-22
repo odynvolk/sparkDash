@@ -2667,11 +2667,11 @@ export class LlmProbe {
     this._clearCumulativeCounters();
     const prompt = counter("prompt_tokens_total");
     const generated = counter("generation_tokens_total");
-    const cached = counter("prompt_tokens_cached_total");
+    const cached = prompt == null ? null : counter("prompt_tokens_cached_total");
     const running = counter("requests_running");
     const waiting = counter("requests_waiting");
     const before = this._tesseraBase;
-    const missing = prompt == null || generated == null;
+    const missing = generated == null;
     const reseed = this._seedNext === true;
     const previousTtftSum = this.lastTtftSum;
     const previousTtftCount = this.lastTtftCount;
@@ -2680,7 +2680,7 @@ export class LlmProbe {
 
     if (!missing) {
       deltaOut = before ? generated - before.output : null;
-      const deltaIn = before ? prompt - before.prompt : null;
+      const deltaIn = before && prompt != null && before.prompt != null ? prompt - before.prompt : null;
       const cachedReset = before?.cached != null && cached != null && cached < before.cached;
       if (deltaOut < 0 || deltaIn < 0 || cachedReset) reason = "engine counters restarted";
       else if (!reseed && before && !(dtSec > 0 && dtSec < 10)) {

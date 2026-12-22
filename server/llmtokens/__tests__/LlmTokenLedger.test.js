@@ -190,16 +190,52 @@ test("LlmTokenLedger: Tessera invalid rates reseed counters without crediting a 
   ledger.close();
 });
 
-test("extractTokenObservations: failed Tessera scrapes and other invalid entries stay invalid", () => {
+test("extractTokenObservations: Tessera invalid rates reseed with a missing prompt baseline", () => {
+  const t0 = Date.UTC(2026, 10, 26, 12, 0, 0);
+  const snapshots = (entry) => [{ id: "spark-a", llmPorts: [8888], metrics: { llm: [entry] } }];
+  const valid = (output, prompt, cached) => ({
+    available: true,
+    backend: "tessera",
+    measurementValid: true,
+    modelId: "org/tessera",
+    totalOutputTokens: output,
+    totalPromptTokens: prompt,
+    totalCachedTokens: cached,
+  });
+  const ledger = tmpLedger();
+  ledger.record(extractTokenObservations(snapshots(valid(100, 1000, 400))), t0);
+
+  const invalidRate = { ...valid(150, null, null), measurementValid: false };
+  const [reseed] = extractTokenObservations(snapshots(invalidRate), { includeInvalid: true });
+  assert.equal(reseed.reseed, true);
+  assert.equal(reseed.invalid, undefined);
+  assert.equal(reseed.output, 150);
+  assert.equal(reseed.prompt, null);
+  ledger.record([reseed], t0 + 10_000);
+  assert.equal(ledger.snapshot().series[0].models.length, 0);
+
+  ledger.record(extractTokenObservations(snapshots(valid(175, 1100, 450))), t0 + 20_000);
+  let model = ledger.snapshot().series[0].models[0];
+  assert.equal(model.completionTokens, 25);
+  assert.equal(model.promptTokens, 0);
+
+  ledger.record(extractTokenObservations(snapshots(valid(200, 1200, 500))), t0 + 30_000);
+  model = ledger.snapshot().series[0].models[0];
+  assert.equal(model.completionTokens, 50);
+  assert.equal(model.promptTokens, 100);
+  assert.equal(model.cachedTokens, 50);
+  ledger.close();
+});
+
+test("extractTokenObservations: missing generation and other invalid entries stay invalid", () => {
   const entries = [
     { available: true, backend: "tessera", measurementValid: false, totalOutputTokens: null, totalPromptTokens: 100 },
-    { available: true, backend: "tessera", measurementValid: false, totalOutputTokens: 10 },
     { available: false, backend: "tessera", measurementValid: false, totalOutputTokens: 10, totalPromptTokens: 100 },
     { available: true, backend: "other", measurementValid: false, totalOutputTokens: 10, totalPromptTokens: 100 },
   ];
   const rows = extractTokenObservations([{
     id: "spark-a",
-    llmPorts: [8888, 8001, 8002, 8003],
+    llmPorts: [8888, 8001, 8002],
     metrics: { llm: entries },
   }], { includeInvalid: true });
   assert.equal(rows.length, entries.length);

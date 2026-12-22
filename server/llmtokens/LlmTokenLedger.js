@@ -273,7 +273,7 @@ export function extractTokenObservations(snapshots, { includeInvalid = false } =
       if (entry.measurementValid === false) {
         const output = finiteCount(entry.totalOutputTokens);
         const prompt = finiteCount(entry.totalPromptTokens);
-        if (includeInvalid && entry.backend === "tessera" && !isNullish(output) && !isNullish(prompt)) {
+        if (includeInvalid && entry.backend === "tessera" && !isNullish(output)) {
           const cached = isNullish(entry.totalCachedTokens) ? null : finiteCount(entry.totalCachedTokens);
           const cachedSource = typeof entry.totalCachedTokensSource === "string" ? entry.totalCachedTokensSource : null;
           rows.push({ sparkId, port, modelId, output, prompt, cached, cachedSource, reseed: true });
@@ -463,8 +463,7 @@ export class LlmTokenLedger {
         obs.invalid !== true &&
         obs.valid !== false &&
         obs.available !== false &&
-        !isNullish(finiteCount(obs.output)) &&
-        !isNullish(finiteCount(obs.prompt));
+        !isNullish(finiteCount(obs.output));
       const invalid = obs.reseed === true
         ? !reseed
         : obs.invalid === true ||

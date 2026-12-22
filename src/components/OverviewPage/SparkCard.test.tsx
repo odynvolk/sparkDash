@@ -273,6 +273,15 @@ describe("SparkCard effective prefill rate", () => {
     expect(container.textContent).toContain("40.0 tok/s · completed");
     expect(container.textContent).not.toContain("tok/s per stream");
   });
+  it("does not present an unmeasured Pico prefill as measured zero", () => {
+    const spark = head(true);
+    Object.assign(spark.metrics.llm[0], { backend: "pico", generationTps: 12, prefillTps: 0, prefillActive: false });
+    const { container } = render(<SparkCard spark={spark} temperatureUnit="celsius" />);
+    const prefill = container.querySelectorAll(".ov-tps > div")[1];
+    expect(prefill.textContent).toContain("—");
+    expect(prefill.textContent).toContain("no live sample");
+    expect(prefill.textContent).not.toContain("0tok/s");
+  });
   it("labels the completed prefill as including cached tokens", () => {
     const spark = head(true);
     Object.assign(spark.metrics.llm[0], { backend: "tensorfold", prefillTps: 2813, perStreamPrefillTps: 2813, prefillTpsSource: "completed-effective" });

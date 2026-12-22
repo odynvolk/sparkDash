@@ -124,7 +124,7 @@ export async function readServerGenerationTokens(baseUrl, opts = {}) {
 
 /**
  * Internal counter sample with its family, used to avoid differencing across sources.
- * @returns {Promise<{ tokens: number | null, source: string | null }>}
+ * @returns {Promise<{ tokens: number | null, source: string | null, labelSet?: string }>}
  */
 async function readServerGenerationTokenSample(baseUrl, opts = {}) {
   const headers = {};
@@ -142,15 +142,19 @@ async function readServerGenerationTokenSample(baseUrl, opts = {}) {
       const fromSeries = (re, source) => {
         let sum = 0;
         let found = false;
+        const signatures = new Set();
         let m;
         while ((m = re.exec(txt)) !== null) {
           const v = parseFloat(m[1]);
           if (Number.isFinite(v)) {
             sum += v;
             found = true;
+            signatures.add(/^[^{]+\{([^}]*)\}/.exec(m[0])?.[1] ?? "");
           }
         }
-        return found ? { tokens: sum, source } : null;
+        return found
+          ? { tokens: sum, source, labelSet: JSON.stringify([...signatures].sort()) }
+          : null;
       };
       const ds4 = fromSeries(
         /^ds4_tokens_decoded_total(?:\{[^}]*\})?\s+([\d.eE+-]+)\s*$/gm,
@@ -514,11 +518,12 @@ export async function pollServerGenerationRates(
     const sample = await readServerGenerationTokenSample(baseUrl, {
       apiKey: apiKey || null,
     });
-    // Reseed on a source change or counter gap; never diff across families.
+    // Reseed on a source/label change or counter gap; never diff across families or series.
     if (
       sample.tokens == null ||
       lastSample.tokens == null ||
-      sample.source !== lastSample.source
+      sample.source !== lastSample.source ||
+      sample.labelSet !== lastSample.labelSet
     ) {
       lastSample = sample;
       lastT = now;

@@ -166,6 +166,70 @@ test("Tessera two-poll generation rate uses emitted-token deltas, not prompt or 
   assert.equal(probe.perStreamTps, null);
 });
 
+test("Tessera generation-only metrics preserve output rates and an unknown prompt split", () => {
+  const probe = new LlmProbe({ lanIp: "127.0.0.1" }, 8894);
+  const generationOnly = TESSERA_METRICS
+    .split("\n")
+    .filter((line) => !/^tessera:prompt_tokens_total /.test(line))
+    .join("\n");
+
+  probe._applyTesseraMetrics(generationOnly, 2);
+  assert.equal(probe.measurementValid, false);
+  assert.equal(probe.totalOutputTokens, 1200);
+  assert.equal(probe.totalPromptTokens, null);
+  assert.equal(probe.totalCachedTokens, null);
+
+  probe._applyTesseraMetrics(advance(generationOnly, {
+    "tessera:generation_tokens_total": 1600,
+  }), 2);
+  assert.equal(probe.measurementValid, true);
+  assert.equal(probe.generationTps, 200);
+  assert.equal(probe.totalOutputTokens, 1600);
+  assert.equal(probe.totalPromptTokens, null);
+  assert.equal(probe.totalCachedTokens, null);
+});
+
+test("Tessera missing prompt does not invalidate generation or contaminate later samples", () => {
+  const probe = new LlmProbe({ lanIp: "127.0.0.1" }, 8894);
+  probe._applyTesseraMetrics(TESSERA_METRICS, 2);
+  const withoutPrompt = TESSERA_METRICS
+    .split("\n")
+    .filter((line) => !/^tessera:prompt_tokens_total /.test(line))
+    .join("\n");
+  probe._applyTesseraMetrics(advance(withoutPrompt, {
+    "tessera:generation_tokens_total": 1400,
+    "tessera:prompt_tokens_cached_total": 4200,
+  }), 2);
+
+  assert.equal(probe.measurementValid, true);
+  assert.equal(probe.generationTps, 100);
+  assert.equal(probe.totalOutputTokens, 1400);
+  assert.equal(probe.totalPromptTokens, null);
+  assert.equal(probe.totalCachedTokens, null);
+
+  const recovered = advance(TESSERA_METRICS, {
+    "tessera:generation_tokens_total": 1600,
+    "tessera:prompt_tokens_total": 7000,
+    "tessera:prompt_tokens_cached_total": 4200,
+  });
+  probe._applyTesseraMetrics(recovered, 2);
+  assert.equal(probe.measurementValid, true);
+  assert.equal(probe.generationTps, 100);
+  assert.equal(probe.totalOutputTokens, 1600);
+  assert.equal(probe.totalPromptTokens, 7000);
+  assert.equal(probe.totalCachedTokens, 4200);
+
+  probe._applyTesseraMetrics(advance(recovered, {
+    "tessera:generation_tokens_total": 1800,
+    "tessera:prompt_tokens_total": 9000,
+    "tessera:prompt_tokens_cached_total": 4400,
+  }), 2);
+  assert.equal(probe.measurementValid, true);
+  assert.equal(probe.generationTps, 100);
+  assert.equal(probe.totalPromptTokens, 9000);
+  assert.equal(probe.totalCachedTokens, 4400);
+});
+
 test("Tessera missing generation counter is unmeasured; missing optional counters stay null", () => {
   const probe = new LlmProbe({ lanIp: "127.0.0.1" }, 8894);
   probe._applyTesseraMetrics(TESSERA_METRICS, 2);
@@ -194,7 +258,8 @@ test("Tessera missing generation counter is unmeasured; missing optional counter
   assert.equal(optional.kvCacheTokens, null);
   assert.equal(optional.kvCacheTokensAvailable, null);
   assert.equal(optional.totalOutputTokens, 1200);
-  assert.equal(optional._seedNext, true);
+  // A missing prompt does not force a reseed when the generation counter is present.
+  assert.equal(optional._seedNext, false);
 
   const unavailable = new LlmProbe({ lanIp: "127.0.0.1" }, 8894);
   unavailable.backendType = "tessera";
