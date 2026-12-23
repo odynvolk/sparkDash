@@ -8,6 +8,7 @@ import type {
 } from "../../api/types";
 import { isLlmMonitoringEnabled, isWorkerSpark } from "../../api/sparkRole";
 import { backendLabel } from "../../shared/llmBackends";
+import { findLlmMetricsForPort } from "../../shared/llmMetrics";
 import { Panel } from "../ui/Panel";
 import { Tag } from "../ui/Tag";
 import { BotIcon, ServerIcon } from "../ui/icons";
@@ -41,11 +42,8 @@ const RANGES: Array<{ key: MetricsHistoryRange; label: string }> = [
 function liveFor(spark: SparkSnapshot, port: number): LlmMetrics | null {
   const ports = spark.llmPorts?.length ? spark.llmPorts : [spark.llmPort];
   const index = ports.indexOf(port);
-  return (
-    spark.metrics.llm?.find((entry) => entry.port === port) ??
-    spark.metrics.llm?.[index >= 0 ? index : 0] ??
-    null
-  );
+  const entries = spark.metrics.llm ?? [];
+  return findLlmMetricsForPort(entries, port, index, entries.length === ports.length);
 }
 
 export function LlmServerDetailPage({

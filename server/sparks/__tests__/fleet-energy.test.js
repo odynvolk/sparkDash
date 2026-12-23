@@ -1169,6 +1169,54 @@ test("LLM port reordering and changes rebase instead of cross-counting counters"
   assert.equal(tracker.snapshot(4_000).outputTokens24h, 10);
 });
 
+test("explicit LLM entries stay on their ports when the array is reordered", () => {
+  const snapshotsFor = (outputs) => [{
+    id: "node-a",
+    online: true,
+    role: "head",
+    telemetryFresh: true,
+    llmPorts: [8000, 8001],
+    metrics: {
+      gpu: { power: { draw: 100 } },
+      cpu: { usage: 10 },
+      llm: outputs.map(([port, totalOutputTokens]) => ({
+        port,
+        available: true,
+        totalOutputTokens,
+      })),
+    },
+  }];
+  const tracker = new FleetEnergyTracker({ nodeIds: ["node-a"], filePath: null, load: false });
+  tracker.record(snapshotsFor([[8000, 100], [8001, 200]]), 0);
+  tracker.record(snapshotsFor([[8001, 250], [8000, 150]]), 2_000);
+
+  assert.equal(tracker.snapshot(2_000).outputTokens24h, 100);
+});
+
+test("mismatched LLM arrays keep explicit ports and skip ambiguous unported entries", () => {
+  const snapshotsFor = (entries) => [nodeSnapshot("node-a", {
+    role: "head",
+    llmPorts: [8000, 8001],
+    llmEntries: entries,
+  })];
+  const tracker = new FleetEnergyTracker({ nodeIds: ["node-a"], filePath: null, load: false });
+  tracker.record(snapshotsFor([
+    { available: true, totalOutputTokens: 100 },
+    { available: true, totalOutputTokens: 1_000 },
+  ]), 0);
+  tracker.record(snapshotsFor([
+    { available: true, totalOutputTokens: 150 },
+  ]), 2_000);
+
+  assert.equal(tracker.snapshot(2_000).outputTokens24h, 0);
+
+  tracker.record(snapshotsFor([
+    { port: 8001, available: true, totalOutputTokens: 1_100 },
+  ]), 4_000);
+
+  assert.equal(tracker.snapshot(4_000).outputTokens24h, 100);
+});
+
 test("Wh per output token is null with zero tokens or without observed energy", () => {
   const noTokens = new FleetEnergyTracker(noTimerOptions());
   noTokens.record(fleetSnapshots(100, { outputTokens: 0 }), 0);

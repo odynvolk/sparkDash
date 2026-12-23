@@ -172,6 +172,21 @@ test("an AMD card's index (1000 + i) names its entities, like the Prometheus exp
   assert.ok(topics.some((t) => t.endsWith("/gpu_1000_utilization/config")));
 });
 
+test("LLM discovery does not duplicate a port when an unported entry is misaligned", () => {
+  const snap = snapshot();
+  snap.llmPorts = [8888, 9000];
+  snap.metrics.llm = [
+    { available: true, generationTps: 20 },
+    { port: 8888, available: true, generationTps: 10 },
+  ];
+  const messages = unitDiscoveryMessages(snap, CTX);
+  const upTopics = messages
+    .map((message) => message.topic)
+    .filter((topic) => topic.includes("_up/config") && topic.includes("llm_"));
+  assert.equal(upTopics.length, 1);
+  assert.ok(upTopics[0].includes("/llm_8888_up/"));
+});
+
 test("the dashboard announces its own connectivity sensor", () => {
   const [only] = dashboardDiscoveryMessages(CTX);
   assert.equal(only.topic, "homeassistant/binary_sensor/sparkdash-dashboard/connected/config");

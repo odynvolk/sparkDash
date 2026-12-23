@@ -130,6 +130,15 @@ describe("findLlmMetricsForPort", () => {
     const legacy = makeLlm({ port: undefined, backend: "vllm", modelId: "legacy-model" });
     expect(findLlmMetricsForPort([legacy], 8888, 0)).toBe(legacy);
   });
+
+  it("rejects stale positional entries when positional matching is disabled", () => {
+    const stale = makeLlm({ port: undefined, modelId: "stale" });
+    const other = makeLlm({ port: 9001, modelId: "other" });
+    expect(findLlmMetricsForPort([stale, other], 9000, 0, false)).toBeNull();
+
+    const explicit = makeLlm({ port: 9000, modelId: "explicit" });
+    expect(findLlmMetricsForPort([stale, explicit], 9000, 0, false)).toBe(explicit);
+  });
 });
 
 describe("partitionLlmPorts", () => {
@@ -184,5 +193,12 @@ describe("partitionLlmPorts", () => {
     const result = partitionLlmPorts([11434], [a]);
     expect(result.visible.map((e) => e.port)).toEqual([11434]);
     expect(result.collapsed).toEqual([]);
+  });
+
+  it("does not guess a stale positional entry when the port counts differ", () => {
+    const stale = makeLlm({ port: undefined, available: true, modelId: "stale" });
+    const other = makeLlm({ port: 9001, available: true, modelId: "other" });
+    const result = partitionLlmPorts([9000], [stale, other]);
+    expect(result.visible[0].llm).toBeNull();
   });
 });

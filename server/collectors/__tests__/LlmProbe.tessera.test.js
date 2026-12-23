@@ -478,6 +478,128 @@ test("Tessera probe keeps the backend on failed scrapes, re-seeds, and reads /ve
   }
 });
 
+test("Tessera /v1/models auth denial reseeds before recovery instead of differencing across the denial", async () => {
+  mock.timers.enable({ apis: ["Date"], now: 1_700_000_000_000 });
+  try {
+    let metrics = TESSERA_METRICS;
+    let modelsStatus = 200;
+    const probe = new LlmProbe({ lanIp: "127.0.0.1" }, 8894);
+    const baseFetch = tesseraServerFetch({ metrics: () => metrics });
+    probe._fetch = async (url) => {
+      if (String(url).endsWith("/v1/models") && modelsStatus !== 200) {
+        return { ok: false, status: modelsStatus, json: async () => ({}) };
+      }
+      return baseFetch(url);
+    };
+
+    await probe.probe();
+    mock.timers.tick(2000);
+    metrics = advance(metrics, { "tessera:generation_tokens_total": 1300 });
+    assert.equal((await probe.probe()).generationTps, 50);
+
+    mock.timers.tick(2000);
+    modelsStatus = 401;
+    metrics = advance(metrics, { "tessera:generation_tokens_total": 2500 });
+    const denied = await probe.probe();
+    assert.equal(denied.available, false);
+    assert.equal(denied.modelId, null);
+    assert.equal(denied.totalOutputTokens, null);
+
+    mock.timers.tick(2000);
+    modelsStatus = 200;
+    metrics = advance(metrics, { "tessera:generation_tokens_total": 2600 });
+    const reseeded = await probe.probe();
+    assert.equal(reseeded.generationTps, 0);
+    assert.equal(reseeded.measurementValid, false);
+
+    mock.timers.tick(2000);
+    metrics = advance(metrics, { "tessera:generation_tokens_total": 2700 });
+    const recovered = await probe.probe();
+    assert.equal(recovered.generationTps, 50);
+    assert.equal(recovered.measurementValid, true);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("Tessera forced redetection on /v1/models auth denial preserves the baseline and reseeds recovery", async () => {
+  mock.timers.enable({ apis: ["Date"], now: 1_700_000_000_000 });
+  try {
+    for (const status of [401, 403]) {
+      let metrics = TESSERA_METRICS;
+      let modelsStatus = 200;
+      const probe = new LlmProbe({ lanIp: "127.0.0.1" }, 8894);
+      const baseFetch = tesseraServerFetch({ metrics: () => metrics });
+      probe._fetch = async (url) => {
+        if (String(url).endsWith("/v1/models") && modelsStatus !== 200) {
+          return { ok: false, status: modelsStatus, json: async () => ({}) };
+        }
+        return baseFetch(url);
+      };
+
+      await probe.probe();
+      mock.timers.tick(2000);
+      metrics = advance(metrics, { "tessera:generation_tokens_total": 1300 });
+      assert.equal((await probe.probe()).generationTps, 50);
+
+      // Force the detection path even though the healthy Tessera backend would normally
+      // be reused for ten minutes. An auth denial must not turn it into the vLLM default.
+      probe._lastDetectAt = Date.now() - 11 * 60 * 1000;
+      mock.timers.tick(2000);
+      modelsStatus = status;
+      metrics = advance(metrics, { "tessera:generation_tokens_total": 2500 });
+      const denied = await probe.probe();
+      assert.equal(denied.backend, "tessera");
+      assert.equal(denied.measurementValid, false);
+      assert.equal(probe._tesseraBase, null);
+
+      mock.timers.tick(2000);
+      modelsStatus = 200;
+      metrics = advance(metrics, { "tessera:generation_tokens_total": 2600 });
+      const reseeded = await probe.probe();
+      assert.equal(reseeded.generationTps, 0, `${status}: no delta across the denied interval`);
+      assert.equal(reseeded.measurementValid, false);
+
+      mock.timers.tick(2000);
+      metrics = advance(metrics, { "tessera:generation_tokens_total": 2700 });
+      const recovered = await probe.probe();
+      assert.equal(recovered.generationTps, 50);
+      assert.equal(recovered.measurementValid, true);
+    }
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("Tessera labeled token counters reseed when their label sets change", () => {
+  const replaceCounter = (text, name, value, extraEngine = false) => {
+    const a = `tessera:${name}{engine="a"} ${value}`;
+    const b = extraEngine ? `\ntessera:${name}{engine="b"} 5000` : "";
+    return text.replace(new RegExp(`^tessera:${name}(?:\\{[^}]*\\})? .*$`, "m"), `${a}${b}`);
+  };
+  const values = {
+    generation_tokens_total: 1200,
+    prompt_tokens_total: 5000,
+    prompt_tokens_cached_total: 4000,
+  };
+
+  for (const [name, value] of Object.entries(values)) {
+    const probe = new LlmProbe({ lanIp: "127.0.0.1" }, 8894);
+    probe._applyTesseraMetrics(replaceCounter(TESSERA_METRICS, name, value), 2);
+    const changed = replaceCounter(TESSERA_METRICS, name, value, true);
+    probe._applyTesseraMetrics(changed, 2);
+    assert.equal(probe.measurementValid, false, `${name}: new labels must reseed, not diff a summed series`);
+
+    let recovered = replaceCounter(changed, name, value + 100);
+    if (name !== "generation_tokens_total") {
+      recovered = recovered.replace(/^tessera:generation_tokens_total .*$/m, "tessera:generation_tokens_total 1300");
+    }
+    probe._applyTesseraMetrics(recovered, 2);
+    assert.equal(probe.measurementValid, true, `${name}: the next sample measures normally`);
+    assert.equal(probe.generationTps, 50, `${name}: no stale delta remains`);
+  }
+});
+
 test("readServerGenerationTokens reads tessera:generation_tokens_total", async () => {
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url) => {

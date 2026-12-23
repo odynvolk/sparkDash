@@ -1089,3 +1089,44 @@ test("LlmTokenLedger: an invalid output counter invalidates then re-seeds the ba
   assert.equal(after.models[0].promptTokens, 600);
   ledger.close();
 });
+
+test("LlmTokenRuntime: an initial empty LLM array preserves the persisted baseline", () => {
+  const ledger = tmpLedger();
+  const t0 = Date.UTC(2026, 10, 26, 12, 0, 0);
+  ledger.record([obs("spark-a", 8888, "org/a", 100, 1000), obs("spark-a", 8888, "org/a", 150, 1500)], t0);
+  let snapshots = [{ id: "spark-a", llmPorts: [8888], metrics: { llm: [] } }];
+  let now = t0 + 10_000;
+  let tick;
+  const runtime = createLlmTokenRuntime({
+    ledger,
+    orderedSnapshots: () => snapshots,
+    now: () => now,
+    setIntervalFn: (fn) => {
+      tick = fn;
+      return 1;
+    },
+    clearIntervalFn: () => {},
+  });
+
+  runtime.start();
+  assert.equal(ledger.snapshot().series[0].models[0].completionTokens, 50);
+
+  snapshots = [{
+    id: "spark-a",
+    llmPorts: [8888],
+    metrics: { llm: [{
+      available: true,
+      measurementValid: true,
+      modelId: "org/a",
+      totalOutputTokens: 200,
+      totalPromptTokens: 2000,
+    }] },
+  }];
+  now = t0 + 20_000;
+  tick();
+
+  const model = ledger.snapshot().series[0].models[0];
+  assert.equal(model.completionTokens, 100, "only the 150 → 200 delta is newly credited");
+  assert.equal(model.promptTokens, 1000);
+  runtime.stop();
+});

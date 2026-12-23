@@ -31,6 +31,7 @@
 import { readFileSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { HISTORY_RANGES } from "./historyTiers.js";
+import { llmEntryForPort } from "./llmEntries.js";
 
 export const CACHE_SCHEMA = 1;
 const MINUTE_MS = 60_000;
@@ -160,10 +161,13 @@ export class CacheHistory {
     const id = snapshot?.id;
     if (typeof id !== "string" || !id) return;
     const entries = Array.isArray(snapshot?.metrics?.llm) ? snapshot.metrics.llm : [];
-    const ports = Array.isArray(snapshot?.llmPorts) ? snapshot.llmPorts : [];
-    entries.forEach((entry, i) => {
-      const port = Number.isInteger(entry?.port) ? entry.port : ports[i];
-      if (!Number.isInteger(port) || (ports.length > 0 && !ports.includes(port))) return;
+    const configured = Array.isArray(snapshot?.llmPorts) ? snapshot.llmPorts : [];
+    const ports = configured.length > 0
+      ? configured
+      : entries.map((entry) => entry?.port).filter(Number.isInteger);
+    ports.forEach((port, i) => {
+      const entry = llmEntryForPort(entries, ports, i);
+      if (!entry) return;
       if (entry?.available !== true || entry?.measurementValid === false) {
         this._rebaseline(this._units.get(id)?.ports.get(port));
         this._event(id, port, atMs, "telemetry_lost", { reason: entry?.measurementValid === false ? "measurement_invalid" : "endpoint_unavailable" });

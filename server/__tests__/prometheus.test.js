@@ -14,6 +14,7 @@ import {
   formatValue,
   metricsEntries,
   renderPrometheusMetrics,
+  unitMetricJson,
 } from "../prometheus.js";
 
 const MIB = 1024 * 1024;
@@ -537,6 +538,34 @@ test("metricsEntries wires each monitor's snapshot, provenance and success times
   assert.deepEqual(entries[0].collected, { gpu: true, cpu: true });
   const fam = parseExposition(renderPrometheusMetrics(entries)).get("sparkdash_collector_last_success_timestamp_seconds");
   assert.equal(fam.samples[0].value, 1_791_700_000);
+});
+
+test("LLM readings use explicit ports without cross-wiring unported or reordered entries", () => {
+  const unit = gb10Head();
+  unit.llmPorts = [8888, 9000];
+  unit.metrics.llm = [
+    { available: true, generationTps: 20, totalOutputTokens: 200 },
+    { port: 8888, available: true, generationTps: 10, totalOutputTokens: 100 },
+  ];
+  let families = parseExposition(renderPrometheusMetrics([unit]));
+  assert.equal(valueOf(families, "sparkdash_llm_generation_tokens_per_second", { port: "8888" }), 10);
+  assert.equal(samplesOf(families, "sparkdash_llm_generation_tokens_per_second", { port: "9000" }).length, 0);
+  let json = unitMetricJson(unit);
+  assert.equal(json.llm.length, 1);
+  assert.equal(json.llm[0].port, 8888);
+  assert.equal(json.llm[0].generation_tokens_per_second, 10);
+
+  unit.metrics.llm = [
+    { port: 9000, available: true, generationTps: 20, totalOutputTokens: 200 },
+    { port: 8888, available: true, generationTps: 10, totalOutputTokens: 100 },
+  ];
+  families = parseExposition(renderPrometheusMetrics([unit]));
+  assert.equal(valueOf(families, "sparkdash_llm_generation_tokens_per_second", { port: "8888" }), 10);
+  assert.equal(valueOf(families, "sparkdash_llm_generation_tokens_per_second", { port: "9000" }), 20);
+  assert.equal(valueOf(families, "sparkdash_llm_generated_tokens_total", { port: "8888" }), 100);
+  assert.equal(valueOf(families, "sparkdash_llm_generated_tokens_total", { port: "9000" }), 200);
+  json = unitMetricJson(unit);
+  assert.deepEqual(json.llm.map((entry) => [entry.port, entry.generation_tokens_per_second]), [[8888, 10], [9000, 20]]);
 });
 
 test("a NAS exports drives, arrays and UPS, and omits what the NAS could not read", () => {

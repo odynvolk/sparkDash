@@ -45,6 +45,7 @@ import { fileURLToPath } from "url";
 import { atomicWrite, quarantineCorrupt } from "../util/atomicWrite.js";
 import { addTokens, addTokensTo } from "../../src/shared/tokenFormat.js";
 import { LLM_TOKEN_JSON_PATH } from "../config.js";
+import { llmEntryForPort } from "../metrics/llmEntries.js";
 
 const FLUSH_MS = 30_000;
 const MAX_MODELS_PER_SERIES = 100;
@@ -227,7 +228,8 @@ function finiteCount(v) {
 /**
  * Pair each spark's metrics.llm entries with its llmPorts and pull the token
  * counters. Mirrors the FleetEnergy tokenObservation alignment contract:
- * entries[i] <-> llmPorts[i]. Rows without an output counter (older probe without
+ * explicit entry ports win, with positional fallback only for unported entries.
+ * Rows without an output counter (older probe without
  * totalPromptTokens support is fine — only the output counter is mandatory) are skipped.
  * With `includeInvalid`, unavailable entries and entries without a valid output counter
  * are returned as null-counter invalidation markers. Missing configured ports are also
@@ -246,6 +248,9 @@ export function extractTokenObservations(snapshots, { includeInvalid = false } =
     if (!Array.isArray(ports)) continue;
     const sparkId = typeof snap.id === "string" ? snap.id : null;
     if (!sparkId) continue;
+    // SparkMonitor starts with an empty, not-yet-sampled array. It is not an
+    // explicit unavailable observation and must not invalidate a persisted baseline.
+    if (Array.isArray(entries) && entries.length === 0) continue;
     const aligned = Array.isArray(entries) && entries.length === ports.length;
     // Keep the legacy default: mismatched snapshots were skipped entirely.
     if (!includeInvalid && !aligned) continue;
@@ -253,9 +258,7 @@ export function extractTokenObservations(snapshots, { includeInvalid = false } =
     for (let i = 0; i < ports.length; i++) {
       const port = ports[i];
       if (!isValidPort(port)) continue;
-      const explicit = portEntries.find((candidate) => isValidPort(candidate?.port) && candidate.port === port);
-      const positioned = aligned ? portEntries[i] : undefined;
-      const entry = explicit || (positioned && isNullish(positioned.port) ? positioned : undefined);
+      const entry = llmEntryForPort(portEntries, ports, i, aligned);
       if (!entry) {
         if (includeInvalid) {
           rows.push({ sparkId, port, modelId: null, output: null, prompt: null, cached: null, cachedSource: null, invalid: true });

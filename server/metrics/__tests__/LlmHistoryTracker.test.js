@@ -357,3 +357,32 @@ test("stale recovery reseeds counters before crediting deltas", () => {
   );
   assert.equal(next[llmKey(8888, "genTokens")], 30);
 });
+
+test("a generation-only Tessera invalid-rate sample seeds output without a prompt baseline", () => {
+  const tracker = createLlmHistoryTracker();
+  const invalid = tracker.record(
+    snap({}, {
+      backend: "tessera",
+      measurementValid: false,
+      totalPromptTokens: null,
+      totalCachedTokens: null,
+      totalOutputTokens: 100,
+    }),
+    1_000,
+    () => true
+  );
+  assert.deepEqual(invalid, {});
+
+  const valid = tracker.record(
+    snap({}, {
+      backend: "tessera",
+      totalPromptTokens: null,
+      totalCachedTokens: null,
+      totalOutputTokens: 150,
+    }),
+    3_000,
+    () => true
+  );
+  assert.equal(valid[llmKey(8888, "genTokens")], 50);
+  assert.equal(valid[llmKey(8888, "promptTokens")], undefined);
+});

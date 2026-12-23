@@ -1,6 +1,7 @@
 import type { SparkSnapshot } from "../../api/types";
 import { isWorkerSpark } from "../../api/sparkRole";
 import { measuredGenerationTps } from "../../shared/llmRate";
+import { findLlmMetricsForPort } from "../../shared/llmMetrics";
 
 /**
  * Live decode tok/s of a Spark: the SUM over every reachable LLM port (a host can run several
@@ -47,9 +48,14 @@ export function showcaseTarget(sparks: SparkSnapshot[]): SparkSnapshot | null {
 }
 
 export function showcaseUrl(spark: SparkSnapshot): string {
-  const idx = Array.isArray(spark.metrics.llm) ? spark.metrics.llm.findIndex((l) => l.available) : -1;
-  const llm = idx >= 0 ? spark.metrics.llm[idx] : null;
-  const port = spark.llmPorts?.[idx] ?? spark.llmPort;
+  const entries = Array.isArray(spark.metrics.llm) ? spark.metrics.llm : [];
+  const configured = spark.llmPorts?.length ? spark.llmPorts : entries.map((entry, index) => entry?.port ?? index);
+  const allowPositional = entries.length === configured.length;
+  const idx = configured.findIndex((port, index) =>
+    findLlmMetricsForPort(entries, port, index, allowPositional)?.available
+  );
+  const llm = idx >= 0 ? findLlmMetricsForPort(entries, configured[idx], idx, allowPositional) : null;
+  const port = configured[idx] ?? spark.llmPort;
   const params = new URLSearchParams();
   if (port) params.set("port", String(port));
   if (llm?.modelId) params.set("model", llm.modelId);

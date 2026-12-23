@@ -3,6 +3,7 @@ import path from "node:path";
 import { writeStateAtomically } from "./atomicWrite.js";
 import { MonthlyEnergyArchive } from "./FleetEnergyMonthly.js";
 import { learnWallRatios, wallHour, wallMinute } from "./wallMinute.js";
+import { llmEntryForPort } from "../metrics/llmEntries.js";
 
 const FILE_VERSION = 1;
 const MINUTE_MS = 60_000;
@@ -299,12 +300,11 @@ function tokenObservations(snapshots, atMs, nodeIdSet) {
     if (snapshot.role !== "head" && snapshot.role !== "standalone") continue;
     const entries = snapshot.metrics?.llm;
     const ports = snapshot.llmPorts;
-    if (!Array.isArray(entries) || !Array.isArray(ports) || entries.length !== ports.length) {
-      continue;
-    }
-    for (let index = 0; index < entries.length; index += 1) {
-      const entry = entries[index];
+    if (!Array.isArray(entries) || !Array.isArray(ports)) continue;
+    const allowPositional = entries.length === ports.length;
+    for (let index = 0; index < ports.length; index += 1) {
       const port = ports[index];
+      const entry = llmEntryForPort(entries, ports, index, allowPositional);
       if (
         entry?.available !== true ||
         !validNonnegativeSafeInteger(port) ||

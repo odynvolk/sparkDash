@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import type { SparkSnapshot } from "../api/types";
 import { TimedRingBuffer, type TimedSample } from "./ringBuffer";
+import { findLlmMetricsForPort } from "../shared/llmMetrics";
 
 /**
  * Central metrics history store (idea #8b).
@@ -176,12 +177,16 @@ export function ingestSnapshots(sparks: SparkSnapshot[], at = Date.now()): void 
       pushHistory(`${s.id}:ram.percentage`, m.ram.percentage, at);
     }
     if (Array.isArray(m.llm)) {
-      // Zip with snapshot.llmPorts so multi-port LLM series key distinctly.
-      const ports = s.llmPorts ?? [];
-      for (let i = 0; i < m.llm.length; i++) {
-        const llm = m.llm[i];
+      const configured = s.llmPorts ?? [];
+      const ports = configured.length > 0
+        ? configured
+        : m.llm.map((llm, index) => llm?.port ?? index);
+      const allowPositional = m.llm.length === ports.length;
+      for (let i = 0; i < ports.length; i++) {
         const port = ports[i];
-        const portKey = port != null ? `:${port}` : `:${i}`;
+        const llm = findLlmMetricsForPort(m.llm, port, i, allowPositional);
+        if (!llm) continue;
+        const portKey = `:${port}`;
         // An unreadable poll is a gap in the trend, not a dip to zero.
         if (llm.measurementValid !== false) {
           pushHistory(`${s.id}:llm${portKey}.tps`, llm.completedDecodeTps ?? llm.generationTps, at);

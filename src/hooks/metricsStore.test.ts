@@ -99,4 +99,41 @@ describe("metricsStore timestamp contract", () => {
       { at: 5_000, value: 0 },
     ]);
   });
+
+  it("keeps reordered LLM entries on their explicit ports", () => {
+    const spark = makeSpark();
+    spark.llmPorts = [8888, 8000];
+    spark.metrics.llm = [
+      { port: 8000, available: true, generationTps: 20, prefillTps: 200 },
+      { port: 8888, available: true, generationTps: 10, prefillTps: 100 },
+    ] as typeof spark.metrics.llm;
+    ingestSnapshots([spark], 1_000);
+
+    expect(getMetricHistorySamples(spark.id, "llm:8888.tps")).toEqual([{ at: 1_000, value: 10 }]);
+    expect(getMetricHistorySamples(spark.id, "llm:8000.tps")).toEqual([{ at: 1_000, value: 20 }]);
+    expect(getMetricHistorySamples(spark.id, "llm:8888.prefill")).toEqual([{ at: 1_000, value: 100 }]);
+    expect(getMetricHistorySamples(spark.id, "llm:8000.prefill")).toEqual([{ at: 1_000, value: 200 }]);
+  });
+
+  it("does not assign a lone explicit-port entry to another configured port", () => {
+    const spark = makeSpark();
+    spark.llmPorts = [8888, 8000];
+    spark.metrics.llm = [{ port: 8000, available: true, generationTps: 20 }] as typeof spark.metrics.llm;
+    ingestSnapshots([spark], 1_000);
+
+    expect(getMetricHistorySamples(spark.id, "llm:8888.tps")).toEqual([]);
+    expect(getMetricHistorySamples(spark.id, "llm:8000.tps")).toEqual([{ at: 1_000, value: 20 }]);
+  });
+
+  it("does not reuse stale positional metrics when the port counts differ", () => {
+    const spark = makeSpark();
+    spark.llmPorts = [9000];
+    spark.metrics.llm = [
+      { ...spark.metrics.llm[0], port: undefined, generationTps: 99 },
+      { ...spark.metrics.llm[0], port: 9001, generationTps: 88 },
+    ];
+    ingestSnapshots([spark], 1_000);
+
+    expect(getMetricHistorySamples(spark.id, "llm:9000.tps")).toEqual([]);
+  });
 });

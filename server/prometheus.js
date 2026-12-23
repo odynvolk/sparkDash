@@ -1,3 +1,5 @@
+import { llmEntryForPort } from "./metrics/llmEntries.js";
+
 /**
  * Prometheus text exposition (format 0.0.4) for GET /metrics.
  *
@@ -364,12 +366,13 @@ function addGpu(samples, base, gpu) {
 
 function addLlm(samples, base, snapshot) {
   const entries = Array.isArray(snapshot.metrics?.llm) ? snapshot.metrics.llm : [];
-  const ports = Array.isArray(snapshot.llmPorts) ? snapshot.llmPorts : [];
-  entries.forEach((entry, i) => {
+  const configured = Array.isArray(snapshot.llmPorts) ? snapshot.llmPorts : [];
+  const ports = configured.length > 0
+    ? configured
+    : entries.map((entry) => entry?.port).filter(finite);
+  ports.forEach((port, i) => {
+    const entry = llmEntryForPort(entries, ports, i);
     if (!entry || typeof entry !== "object") return;
-    // Probe results are in the same order as the snapshot's llmPorts.
-    const port = finite(entry.port) ? entry.port : ports[i];
-    if (!finite(port)) return;
     const labels = {
       ...base,
       port: String(port),
@@ -627,13 +630,14 @@ export function unitMetricJson(entry) {
   if (disks.length) out.disks = disks;
 
   const llmEntries = Array.isArray(snapshot.metrics?.llm) ? snapshot.metrics.llm : [];
-  const ports = Array.isArray(snapshot.llmPorts) ? snapshot.llmPorts : [];
+  const configured = Array.isArray(snapshot.llmPorts) ? snapshot.llmPorts : [];
+  const ports = configured.length > 0
+    ? configured
+    : llmEntries.map((ll) => ll?.port).filter(finite);
   const llm = [];
-  llmEntries.forEach((ll, i) => {
+  ports.forEach((port, i) => {
+    const ll = llmEntryForPort(llmEntries, ports, i);
     if (!ll || typeof ll !== "object") return;
-    // Probe results are in the same order as the snapshot's llmPorts.
-    const port = finite(ll.port) ? ll.port : ports[i];
-    if (!finite(port)) return;
     const e = { port, up: ll.available === true ? 1 : 0 };
     if (ll.backend) e.backend = ll.backend;
     if (ll.modelId) e.model = ll.modelId;

@@ -1006,6 +1006,9 @@ export class LlmProbe {
             /* body optional for detection */
           }
         }
+        // An auth denial has no engine fingerprint. Keep a known Tessera lane so the
+        // probe's models-auth early return reseeds instead of differencing across it.
+        if (auth === "auth" && this.backendType === "tessera") return;
         // llama-server's OpenAI card says owned_by "llamacpp"; its tok/s lives in /slots,
         // so don't let a first contact that missed /slots lock it in as vLLM.
         if (typeof owned === "string" && /^llama\.?cpp$/i.test(owned)) {
@@ -1387,6 +1390,9 @@ export class LlmProbe {
       const auth = this._noteAuthStatus(modelsRes.status);
       if (auth === "auth") {
         this._basaltWindows.clear();
+        if (this.backendType === "tessera") {
+          this._markTesseraFetchFailure("protected /v1/models");
+        }
         return this._getSnapshot();
       }
       if (auth === "ok") {
@@ -2655,6 +2661,12 @@ export class LlmProbe {
 
   /** Read Tessera counters; prompt deltas are not prefill throughput. */
   _applyTesseraMetrics(txt, dtSec) {
+    const counterSample = (name) => {
+      const sample = this._getPromMetricSample(txt, `tessera:${name}`);
+      return Number.isFinite(sample.value) && sample.value >= 0
+        ? sample
+        : { value: null, labelSet: null };
+    };
     const counter = (name) => {
       const value = this._getPromMetric(txt, `tessera:${name}`);
       return Number.isFinite(value) && value >= 0 ? value : null;
@@ -2665,14 +2677,31 @@ export class LlmProbe {
     };
 
     this._clearCumulativeCounters();
-    const prompt = counter("prompt_tokens_total");
-    const generated = counter("generation_tokens_total");
-    const cached = prompt == null ? null : counter("prompt_tokens_cached_total");
+    const promptSample = counterSample("prompt_tokens_total");
+    const generatedSample = counterSample("generation_tokens_total");
+    const cachedSample = promptSample.value == null
+      ? { value: null, labelSet: null }
+      : counterSample("prompt_tokens_cached_total");
+    const prompt = promptSample.value;
+    const generated = generatedSample.value;
+    const cached = cachedSample.value;
     const running = counter("requests_running");
     const waiting = counter("requests_waiting");
     const before = this._tesseraBase;
+    const labelSet = {
+      prompt: promptSample.labelSet,
+      output: generatedSample.labelSet,
+      cached: cachedSample.labelSet,
+    };
+    const labelSetChanged = before != null && Object.keys(labelSet).some((key) => {
+      const sample = key === "prompt" ? promptSample : key === "output" ? generatedSample : cachedSample;
+      const previous = key === "prompt" ? before.prompt : key === "output" ? before.output : before.cached;
+      // A counter that disappears is not a label-set change; generation can
+      // legitimately continue while an optional prompt/cache counter is absent.
+      return sample.value != null && previous != null && before.labelSet?.[key] !== labelSet[key];
+    });
     const missing = generated == null;
-    const reseed = this._seedNext === true;
+    const reseed = this._seedNext === true || labelSetChanged;
     const previousTtftSum = this.lastTtftSum;
     const previousTtftCount = this.lastTtftCount;
     let reason = missing ? "metrics had no tessera token counters" : null;
@@ -2694,7 +2723,7 @@ export class LlmProbe {
 
     if (!missing) {
       this._seedNext = false;
-      this._tesseraBase = { prompt, output: generated, cached };
+      this._tesseraBase = { prompt, output: generated, cached, labelSet };
       this.lastTokenCounts.input = prompt;
       this.lastTokenCounts.output = generated;
       this._tokenCountsSeeded = true;
@@ -5955,6 +5984,27 @@ export class LlmProbe {
       }
     }
     return found ? sum : null;
+  }
+
+  /** Sum a counter and fingerprint its label set for safe delta reseeding. */
+  _getPromMetricSample(body, name) {
+    const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`^${esc}(?:\\{[^}]*\\})?\\s+([\\d.eE+-]+)\\s*$`, "gm");
+    const signatures = new Set();
+    let sum = 0;
+    let found = false;
+    let m;
+    while ((m = re.exec(body)) !== null) {
+      const value = parseFloat(m[1]);
+      if (Number.isFinite(value)) {
+        sum += value;
+        found = true;
+        signatures.add(/^[^{]+\{([^}]*)\}/.exec(m[0])?.[1] ?? "");
+      }
+    }
+    return found
+      ? { value: sum, labelSet: JSON.stringify([...signatures].sort()) }
+      : { value: null, labelSet: null };
   }
 
   /** Read a bounded set of named stream ratios from the current TensorFold scrape. */

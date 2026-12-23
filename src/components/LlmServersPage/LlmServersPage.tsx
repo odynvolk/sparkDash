@@ -4,6 +4,7 @@ import { isLlmMonitoringEnabled, isWorkerSpark } from "../../api/sparkRole";
 import { idToPath, llmServerId } from "../../constants";
 import { useMetricsHistoryTail } from "../../hooks/metricsStore";
 import { backendLabel } from "../../shared/llmBackends";
+import { findLlmMetricsForPort } from "../../shared/llmMetrics";
 import { Panel } from "../ui/Panel";
 import { Tag } from "../ui/Tag";
 import { TrendLine } from "../ui/TrendLine";
@@ -22,11 +23,10 @@ function endpointsOf(sparks: SparkSnapshot[]): Endpoint[] {
   for (const spark of sparks) {
     if (!isLlmMonitoringEnabled(spark) || isWorkerSpark(spark)) continue;
     const ports = spark.llmPorts?.length ? spark.llmPorts : [spark.llmPort];
+    const entries = spark.metrics.llm ?? [];
+    const allowPositional = entries.length === ports.length;
     ports.forEach((port, index) => {
-      const llm =
-        spark.metrics.llm?.find((entry) => entry.port === port) ??
-        spark.metrics.llm?.[index] ??
-        null;
+      const llm = findLlmMetricsForPort(entries, port, index, allowPositional);
       rows.push({ spark, port, llm });
     });
   }

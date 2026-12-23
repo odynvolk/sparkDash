@@ -1,4 +1,5 @@
 import { llmKey } from "./historyTiers.js";
+import { llmEntryForPort } from "./llmEntries.js";
 
 const finite = (v) => typeof v === "number" && Number.isFinite(v);
 
@@ -87,9 +88,9 @@ export function createLlmHistoryTracker() {
       const out = {};
       const seenPorts = new Set();
 
-      entries.forEach((entry, index) => {
-        const port = Number.isInteger(entry?.port) ? entry.port : configured[index];
-        if (!Number.isInteger(port) || !configuredPorts.has(port)) return;
+      configured.forEach((port, index) => {
+        const entry = llmEntryForPort(entries, configured, index);
+        if (!entry) return;
         seenPorts.add(port);
         if (entry?.available !== true || entry?.measurementValid === false) {
           const seedTessera =
@@ -97,9 +98,7 @@ export function createLlmHistoryTracker() {
             entry.backend === "tessera" &&
             entry.measurementValid === false &&
             finite(entry.totalOutputTokens) &&
-            entry.totalOutputTokens >= 0 &&
-            finite(entry.totalPromptTokens) &&
-            entry.totalPromptTokens >= 0;
+            entry.totalOutputTokens >= 0;
           if (seedTessera) {
             const state = { prev: {}, at: atMs };
             seedCounters(state, entry);

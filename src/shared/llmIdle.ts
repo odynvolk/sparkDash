@@ -7,6 +7,8 @@ interface LlmRates {
   prefillActive?: boolean;
   /** A request is decoding even when the engine has not reported a rate. */
   decodeActive?: boolean;
+  requestsRunning?: number | null;
+  requestsWaiting?: number | null;
 }
 
 const serving = (tps: number | null | undefined) => typeof tps === "number" && Number.isFinite(tps) && tps > 0;
@@ -16,7 +18,16 @@ const serving = (tps: number | null | undefined) => typeof tps === "number" && N
  * that is mid-prefill counts as serving even when neither rate is positive.
  */
 export function isLlmIdle(llm: LlmRates): boolean {
-  if (llm.prefillActive === true || llm.decodeActive === true) return false;
+  const active = (value: number | null | undefined) =>
+    typeof value === "number" && Number.isFinite(value) && value > 0;
+  if (
+    llm.prefillActive === true ||
+    llm.decodeActive === true ||
+    active(llm.requestsRunning) ||
+    active(llm.requestsWaiting)
+  ) {
+    return false;
+  }
   return !serving(llm.generationTps) && !serving(llm.prefillTps);
 }
 

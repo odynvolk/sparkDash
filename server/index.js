@@ -42,7 +42,6 @@ import { ElevatedDeleteAcks } from "./storage/ackStore.js";
 import { decryptSecret, encryptSecret } from "./secretsStore.js";
 import { registerStorageRoutes } from "./storage/routes.js";
 import {
-  backendForPort,
   decodeBenchManager,
   DECODE_BENCH_DEFAULTS,
   normalizeConcurrencies,
@@ -80,6 +79,7 @@ import { UnitHistory } from "./metrics/UnitHistory.js";
 import { createUnitHistoryRuntime, registerUnitHistoryRoutes } from "./metrics/UnitHistoryRuntime.js";
 import { HISTORY_RANGES } from "./metrics/historyTiers.js";
 import { computeLlmInsights } from "./metrics/llmInsights.js";
+import { llmEntryForPort } from "./metrics/llmEntries.js";
 import { CacheHistory } from "./metrics/CacheHistory.js";
 import { LauncherStore } from "./llmlaunch/LauncherStore.js";
 import { LauncherManager, defaultExec } from "./llmlaunch/LauncherManager.js";
@@ -1600,7 +1600,7 @@ app.get("/api/sparks/:id/llm/insights", (req, res) => {
   const entry = history.llm.find((e) => e.port === port) ?? { port, points: [] };
   const snap = monitors.get(spark.id)?.snapshot() ?? null;
   const live = Array.isArray(snap?.metrics?.llm)
-    ? snap.metrics.llm.find((e) => e.port === port) ?? null
+    ? llmEntryForPort(snap.metrics.llm, ports, ports.indexOf(port))
     : null;
   res.json({
     enabled: true,
@@ -1668,14 +1668,11 @@ app.post("/api/sparks/:id/llm/bench", async (req, res) => {
     const snap = monitor.snapshot();
     const llmList = Array.isArray(snap?.metrics?.llm) ? snap.metrics.llm : [];
     const portIndex = ports.indexOf(port);
-    const llm =
-      (portIndex >= 0 ? llmList[portIndex] : null) ||
-      llmList.find((m) => m?.available) ||
-      llmList[0];
+    const llm = llmEntryForPort(llmList, ports, portIndex);
     if (!modelId) modelId = llm?.modelId || null;
     // Never infer sampler compatibility from a model name, the request body, or another port's
-    // engine: resolved from this port's own snapshot entry (see backendForPort).
-    backend = backendForPort(llmList, port);
+    // engine: use the same explicit-port/positional match as model and context.
+    backend = typeof llm?.backend === "string" ? llm.backend : null;
     contextLength = Number(llm?.contextLength) > 0 ? Number(llm.contextLength) : null;
   }
 
@@ -1868,10 +1865,7 @@ app.post("/api/sparks/:id/llm/prefill-bench", async (req, res) => {
     const snap = monitor.snapshot();
     const llmList = Array.isArray(snap?.metrics?.llm) ? snap.metrics.llm : [];
     const portIndex = ports.indexOf(port);
-    const llm =
-      (portIndex >= 0 ? llmList[portIndex] : null) ||
-      llmList.find((m) => m?.available) ||
-      llmList[0];
+    const llm = llmEntryForPort(llmList, ports, portIndex);
     modelId = llm?.modelId || null;
     contextLength = Number(llm?.contextLength) > 0 ? Number(llm.contextLength) : null;
   }
@@ -2012,10 +2006,7 @@ async function qualityRunContext(spark, body) {
     const snap = monitor.snapshot();
     const llmList = Array.isArray(snap?.metrics?.llm) ? snap.metrics.llm : [];
     const portIndex = ports.indexOf(port);
-    const llm =
-      (portIndex >= 0 ? llmList[portIndex] : null) ||
-      llmList.find((m) => m?.available) ||
-      llmList[0];
+    const llm = llmEntryForPort(llmList, ports, portIndex);
     if (!modelId) modelId = llm?.modelId || null;
     contextLength = llm?.contextLength ?? null;
     backend = typeof llm?.backend === "string" ? llm.backend : null;
@@ -2029,7 +2020,7 @@ async function qualityRunContext(spark, body) {
     const snap = monitor.snapshot();
     const llmList = Array.isArray(snap?.metrics?.llm) ? snap.metrics.llm : [];
     const portIndex = ports.indexOf(port);
-    const llm = (portIndex >= 0 ? llmList[portIndex] : null) || llmList.find((m) => m?.available) || llmList[0];
+    const llm = llmEntryForPort(llmList, ports, portIndex);
     const gpu = snap?.metrics?.gpu;
     const decode = decodeBenchManager.getLast(spark.id, port);
     const waves = Array.isArray(decode?.results) ? decode.results : [];
@@ -2336,10 +2327,7 @@ app.post("/api/sparks/:id/llm/showcase", (req, res) => {
     const snap = monitor.snapshot();
     const llmList = Array.isArray(snap?.metrics?.llm) ? snap.metrics.llm : [];
     const portIndex = ports.indexOf(port);
-    const llm =
-      (portIndex >= 0 ? llmList[portIndex] : null) ||
-      llmList.find((m) => m?.available) ||
-      llmList[0];
+    const llm = llmEntryForPort(llmList, ports, portIndex);
     modelId = llm?.modelId || null;
   }
 

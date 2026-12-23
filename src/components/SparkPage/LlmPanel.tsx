@@ -447,7 +447,9 @@ export function LlmPanel({
     (llm?.backend === "tessera" && measured && prefillTps == null && !llm?.prefillActive);
   // While nothing is flowing, say when the endpoint last served.
   const idleSince = formatSince(llm?.lastActiveAt);
-  const idleNote = available && measured && isLlmIdle({ generationTps, prefillTps: prefillTps ?? 0, prefillActive: llm?.prefillActive, decodeActive: llm?.decodeActive })
+  const activityUnknown =
+    llm?.backend === "tessera" && (llm.requestsRunning == null || llm.requestsWaiting == null);
+  const idleNote = available && measured && !activityUnknown && isLlmIdle({ generationTps, prefillTps: prefillTps ?? 0, requestsRunning: llm?.requestsRunning, requestsWaiting: llm?.requestsWaiting, prefillActive: llm?.prefillActive, decodeActive: llm?.decodeActive })
     ? idleSince ? t("llm.idleLastServed", { age: idleSince }) : t("llm.idle")
     : null;
 

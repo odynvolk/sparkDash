@@ -1,4 +1,5 @@
 import { dashboardStatusTopic, unitMetricsTopic, unitStatusTopic } from "./topics.js";
+import { llmEntryForPort } from "../metrics/llmEntries.js";
 
 const DEFAULT_DISCOVERY_PREFIX = "homeassistant";
 
@@ -208,11 +209,13 @@ export function unitDiscoveryMessages(snap, ctx) {
 
   // Probe results are in the same order as the snapshot's llmPorts.
   const llmEntries = Array.isArray(snap.metrics?.llm) ? snap.metrics.llm : [];
-  const ports = Array.isArray(snap.llmPorts) ? snap.llmPorts : [];
-  llmEntries.forEach((ll, i) => {
+  const configured = Array.isArray(snap.llmPorts) ? snap.llmPorts : [];
+  const ports = configured.length > 0
+    ? configured
+    : llmEntries.map((ll) => ll?.port).filter(Number.isFinite);
+  ports.forEach((port, i) => {
+    const ll = llmEntryForPort(llmEntries, ports, i);
     if (!ll || typeof ll !== "object") return;
-    const port = Number.isFinite(ll.port) ? ll.port : ports[i];
-    if (!Number.isFinite(port)) return;
     const byPort = `item.port == ${JSON.stringify(port)} and `;
     config("binary_sensor", `llm_${port}_up`, `LLM :${port} up`, {
       value_template: pickTemplate("llm", byPort + "item.up is defined", "'ON' if item.up == 1 else 'OFF'"),

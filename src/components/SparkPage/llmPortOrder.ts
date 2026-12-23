@@ -1,4 +1,7 @@
 import type { LlmMetrics } from "../../api/types";
+import { findLlmMetricsForPort } from "../../shared/llmMetrics";
+
+export { findLlmMetricsForPort } from "../../shared/llmMetrics";
 
 export interface LlmPortEntry {
   port: number;
@@ -12,22 +15,6 @@ export interface PartitionedLlmPorts {
   visible: LlmPortEntry[];
   /** Idle or offline ports collapsed into the compact expandable bar by default. */
   collapsed: LlmPortEntry[];
-}
-
-/**
- * Match a configured port to its metrics snapshot by explicit `port` first so a
- * panel never shows another port's backend during a stale-array window; fall
- * back to array position only for snapshots that omit `port`.
- */
-export function findLlmMetricsForPort(
-  metricsLlm: LlmMetrics[] | null | undefined,
-  port: number,
-  portIndex: number
-): LlmMetrics | null {
-  return (
-    metricsLlm?.find((l) => l?.port != null && l.port === port) ??
-    (metricsLlm?.[portIndex]?.port == null ? (metricsLlm?.[portIndex] ?? null) : null)
-  );
 }
 
 /**
@@ -62,8 +49,10 @@ export function partitionLlmPorts(
   llmPorts: number[],
   metricsLlm: LlmMetrics[] | null | undefined
 ): PartitionedLlmPorts {
+  const metrics = metricsLlm ?? [];
+  const allowPositional = metrics.length === llmPorts.length;
   const entries: LlmPortEntry[] = llmPorts.map((port, portIndex) => {
-    const llm = findLlmMetricsForPort(metricsLlm, port, portIndex);
+    const llm = findLlmMetricsForPort(metrics, port, portIndex, allowPositional);
     return { port, portIndex, llm, active: isLlmPortActive(llm) };
   });
 

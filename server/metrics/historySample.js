@@ -1,4 +1,5 @@
 import { finite, llmKey } from "./historyTiers.js";
+import { llmEntryForPort } from "./llmEntries.js";
 
 /**
  * One history sample from a SparkMonitor snapshot: the values of the bucketed
@@ -143,9 +144,9 @@ export function extractSample(snapshot, isFresh = () => true) {
     // would record one endpoint's rates under another's port. Entries without a port fall back
     // to their position in llmPorts.
     const ports = Array.isArray(snapshot.llmPorts) ? snapshot.llmPorts : [];
-    m.llm.forEach((entry, i) => {
-      const port = Number.isInteger(entry?.port) ? entry.port : ports[i];
-      if (!Number.isInteger(port) || !ports.includes(port) || entry?.available !== true) return;
+    ports.forEach((port, i) => {
+      const entry = llmEntryForPort(m.llm, ports, i);
+      if (!entry || entry.available !== true) return;
       // The endpoint answered but its stats could not be read: a gap, not a zero rate.
       if (entry.measurementValid === false) return;
       set(llmKey(port, "genTps"), entry.completedDecodeTps ?? entry.generationTps);

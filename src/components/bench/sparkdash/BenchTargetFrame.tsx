@@ -11,6 +11,7 @@ import { isWorkerSpark } from "../../../api/sparkRole";
 import { SparkChips, useBenchSparks } from "../SparkChips";
 import { useStickyHeight } from "./useStickyHeight";
 import { measuredGenerationTps } from "../../../shared/llmRate";
+import { findLlmMetricsForPort } from "../../../shared/llmMetrics";
 import { useTranslation } from "react-i18next";
 
 /** Same key the Spark page's Remote launcher uses, so a typed host carries over. */
@@ -120,7 +121,9 @@ export function BenchTargetFrame({
       : [];
   const portIndex = Math.max(0, portPick != null ? ports.indexOf(portPick) : 0);
   const llmPort = ports[portIndex] ?? spark.llmPort ?? 8888;
-  const llm = spark.metrics?.llm?.[portIndex] ?? null;
+  const llmEntries = spark.metrics?.llm ?? [];
+  const allowPositional = llmEntries.length === ports.length;
+  const llm = findLlmMetricsForPort(llmEntries, llmPort, portIndex, allowPositional);
   const reachable = spark.online && Boolean(llm?.available);
 
   const persist = (t: LlmBenchTarget) => {
@@ -209,8 +212,8 @@ export function BenchTargetFrame({
                     {ports.map((p, i) => (
                       <option key={p} value={p}>
                         {p}
-                        {spark.metrics?.llm?.[i]?.modelId
-                          ? ` · ${spark.metrics.llm[i].modelId}`
+                        {findLlmMetricsForPort(llmEntries, p, i, allowPositional)?.modelId
+                          ? ` · ${findLlmMetricsForPort(llmEntries, p, i, allowPositional)?.modelId}`
                           : ""}
                       </option>
                     ))}

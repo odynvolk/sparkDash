@@ -20,6 +20,7 @@ import type {
 } from "../../api/types";
 import { isLlmMonitoringEnabled } from "../../api/sparkRole";
 import { formatDateTime, publishHour12, useHour12 } from "../../shared/timeFormat";
+import { findLlmMetricsForPort } from "../../shared/llmMetrics";
 import { setConfiguredTimeZone } from "../../shared/timeZone";
 import { BoltIcon } from "../ui/icons";
 import { ThemeSwitch } from "../ThemeSwitch";
@@ -385,10 +386,8 @@ export function ShowcasePage({ sparkId, embedded = false }: ShowcasePageProps) {
         if (cancelled) return;
         const llmList = Array.isArray(snap?.metrics?.llm) ? snap.metrics.llm : [];
         const portIndex = ports.indexOf(port);
-        const llm =
-          (portIndex >= 0 ? llmList[portIndex] : null) ||
-          llmList.find((m) => m?.available && m?.modelId) ||
-          llmList[0];
+        const allowPositional = llmList.length === ports.length;
+        const llm = findLlmMetricsForPort(llmList, port, portIndex, allowPositional);
         const id = llm?.modelId?.trim() || null;
         if (id) setModelId(id);
       })
